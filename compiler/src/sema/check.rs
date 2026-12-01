@@ -320,6 +320,10 @@ pub struct Typed {
     /// Type parameters that stand for an error type: members of a `raises`
     /// clause, or at an error position of a type used in a signature.
     pub error_params: HashSet<TypeParamId>,
+    /// Per generic function, the error types that mention its type
+    /// parameters (`RuleFailed[E]`): the Rust item must require `__Error`
+    /// of each.
+    pub error_bounds: HashMap<FuncId, Vec<Type>>,
     /// Each `raise value` statement's span to the error type.
     pub raises_at: HashMap<Span, Type>,
     /// Each `try` statement, keyed by the statement's span.
@@ -463,12 +467,17 @@ pub fn check<'a>(
         handlers: Vec::new(),
         pat_broken: false,
         error_set: Default::default(),
+        in_types: false,
+        cur_fn: None,
+        fn_errs: HashMap::new(),
         errors_ready: false,
         pending_error_args: Vec::new(),
         error_args_seen: HashSet::new(),
         hook_maps: HashMap::new(),
     };
+    c.in_types = true;
     c.types();
+    c.in_types = false;
     c.signatures();
     c.contracts();
     c.error_params();
@@ -479,6 +488,7 @@ pub fn check<'a>(
     }
     c.member_value_cycles(module);
     c.nested_optionals();
+    c.finish_errors();
     let mut error_types: Vec<Type> = c.error_set.iter().cloned().collect();
     error_types.sort_by_key(|t| (t.def_id(), t.to_string()));
     c.typed.error_types = error_types;
@@ -712,6 +722,16 @@ enum AliasState {
     Done,
 }
 
+/// What one function's body raises and calls, in terms of its own type
+/// parameters.
+#[derive(Default)]
+struct FnErrs {
+    /// Error types mentioning type parameters.
+    open: Vec<Type>,
+    /// Calls with type arguments (the callee and its parameters' bindings).
+    calls: Vec<(FuncId, Vec<(TypeParamId, Type)>)>,
+}
+
 struct FuncCtx {
     name: String,
     name_span: Span,
@@ -787,8 +807,15 @@ struct Checker<'a> {
     /// Whether `error_params` is final, so error arguments can be checked
     /// as types are lowered.
     errors_ready: bool,
+    /// Lowering type declarations (fields), not function signatures.
+    in_types: bool,
+    /// The function whose body is being checked.
+    cur_fn: Option<FuncId>,
+    /// The error types and generic calls of each function body, for
+    /// [`Checker::finish_errors`].
+    fn_errs: HashMap<FuncId, FnErrs>,
     /// Type arguments at (maybe) error positions seen before then.
-    pending_error_args: Vec<(DefId, Vec<Type>, Vec<Span>)>,
+    pending_error_args: Vec<(DefId, Vec<Type>, Vec<Span>, bool)>,
     /// Spans of type arguments already checked.
     error_args_seen: HashSet<Span>,
     /// The substitution of the contract a hook call went through, by call.
@@ -1886,6 +1913,11 @@ impl Checker<'_> {
         let sig = self.typed.sigs[id.0 as usize].clone();
         let owner = self.typed.res.func_locs[id.0 as usize].owner;
         let in_contract = owner.is_some_and(|o| self.typed.contract(o).is_some());
+        self.cur_fn = Some(id);
+        self.fn_errs.entry(id).or_default();
+        if let Some(sig) = &sig {
+            self.note_sig_errors(sig);
+        }
         self.func = Some(FuncCtx {
             name: decl.name.name.clone(),
             name_span: decl.name.span,
@@ -7451,7 +7483,7 @@ def multi(n: int) -> int raises Bad | Oops:
         );
         assert_eq!(
             diags("record P[T]:\n    v: T\ndef f[T](x: T) -> int raises P[T]:\n    return 1\n"),
-            ["`P[T]` can't be raised"]
+            ["`f` declares `raises P[T]`, but nothing in it raises `P[T]`"]
         );
         assert_eq!(
             errs("record P[T]:\n    v: T\ndef f() -> int raises P[int] | P[int]:\n    raise P(v=1)\n"),

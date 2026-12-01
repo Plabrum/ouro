@@ -352,7 +352,15 @@ one error type, "implementation raises a subset of its contract hook" and
 "callee raises a subset of the caller" need no conversions. A trait
 `__Error { raise, caught }` is implemented for each error type and for `()`;
 error type parameters get a `+ crate::__Error` bound, and generic code raises
-and catches through it. A silent call lowers to
+and catches through it. An error type that mentions type parameters
+(`RuleFailed[E]`) is open: the function's item gets a
+`where c_RuleFailed<t_E>: crate::__Error` clause (`Typed::error_bounds`),
+including the open types of the callees it instantiates, to a fixpoint. After
+every body is checked, `finish_errors` walks the calls from each function (and
+each implementation's default hooks) and substitutes their type arguments;
+every closed instantiation it reaches (`RuleFailed[Bad]`) joins
+`Typed::error_types` and gets a `__Raised` variant. The walk doesn't follow
+types nested deeper than `MAX_ERROR_DEPTH`, so polymorphic recursion ends. A silent call lowers to
 `match c { Ok(v) => v, Err(_) => unreachable!() }`. A contract struct whose
 parameter appears only in `raises` carries a `PhantomData` for it.
 

@@ -690,9 +690,9 @@ function, with a `return` or a `raise`.
 A call that can raise, and returns something other than `None`, can't be a
 bare statement: write `_ = f()` to discard the value.
 
-An error type can be generic when its type arguments are concrete types.
-`Problem[int]` and `Problem[str]` are different error types, and `except`
-names the one it wants. A bare `except Problem:` catches every instantiation.
+An error type can be generic. `Problem[int]` and `Problem[str]` are different
+error types, and `except` names the one it wants. A bare `except Problem:`
+catches every instantiation.
 
 ```ouro
 record Problem[T]:
@@ -723,6 +723,36 @@ def main() -> None:
 ok 1
 str problem zero
 int problem -4
+```
+
+Generic code can raise a generic error type built from its own type
+parameters. Each call fills them in: `check` called with a `Bad` raises
+`RuleFailed[Bad]`.
+
+```ouro
+record RuleFailed[E]:
+    rule: str
+    error: E
+
+record Bad:
+    code: int
+
+def check[E](rule: str, err: E, ok: bool) -> int raises RuleFailed[E]:
+    if not ok:
+        raise RuleFailed(rule=rule, error=err)
+    return 1
+
+def main() -> None:
+    try:
+        print(check("positive", Bad(code=1), True))
+        print(check("small", Bad(code=2), False))
+    except RuleFailed[Bad] as f:
+        print(f"{f.rule} failed with code {f.error.code}")
+```
+
+```output
+1
+small failed with code 2
 ```
 
 ### Generics

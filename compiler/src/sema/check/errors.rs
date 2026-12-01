@@ -14,11 +14,14 @@ pub(super) struct Raised {
     pub partial: Option<String>,
 }
 
+/// Polymorphic recursion (`f[T]` calling `f([x])`) instantiates ever
+/// deeper types; instantiations past this depth aren't followed, so the
+/// search for closed error types ends. Rust can't build such programs anyway.
+const MAX_ERROR_DEPTH: usize = 32;
+
 enum NotError {
     /// A type parameter that doesn't stand for an error type.
     Param,
-    /// A generic type with an open type argument.
-    Open,
     Other,
 }
 
@@ -62,8 +65,8 @@ impl Checker<'_> {
                 let info = &self.typed.types[id.0 as usize];
                 match info.kind {
                     TypeKind::Record(_) | TypeKind::Enum(_) => {
-                        if !targs.iter().all(Type::is_closed) || targs.len() != info.params.len() {
-                            Err(NotError::Open)
+                        if targs.len() != info.params.len() {
+                            Err(NotError::Other)
                         } else {
                             Ok(t.clone())
                         }
@@ -81,9 +84,6 @@ impl Checker<'_> {
             NotError::Param => d.with_primary_label(format!("this is `{t}`")).with_note(format!(
                 "a type parameter can be raised only when the signature lists it in `raises`, as in `def f[T](x: T) -> None raises {t}:`"
             )),
-            NotError::Open => d.with_note(
-                "the type arguments of an error type must be concrete types, as in `Problem[int]`",
-            ),
             NotError::Other => d
                 .with_primary_label(format!("this is `{t}`"))
                 .with_note("an error is a value of a `record` or `enum` type you declare, for example a `record ParseError` with a `message: str` field"),
@@ -115,9 +115,7 @@ impl Checker<'_> {
                         ));
                         continue;
                     }
-                    if id.is_closed() {
-                        self.error_set.insert(id.clone());
-                    }
+                    self.note_error(&id);
                     out.push(id);
                     spans.push(te.span);
                 }
@@ -278,9 +276,11 @@ impl Checker<'_> {
         }
         self.typed.error_params = found;
         self.errors_ready = true;
-        for (id, args, spans) in std::mem::take(&mut self.pending_error_args) {
+        for (id, args, spans, in_types) in std::mem::take(&mut self.pending_error_args) {
+            self.in_types = in_types;
             self.check_error_args(id, &args, &spans);
         }
+        self.in_types = false;
     }
 
     fn mark_error_params(&self, t: &Type, found: &mut HashSet<TypeParamId>) {
@@ -309,7 +309,7 @@ impl Checker<'_> {
             self.check_error_args(id, args, spans);
         } else {
             self.pending_error_args
-                .push((id, args.to_vec(), spans.to_vec()));
+                .push((id, args.to_vec(), spans.to_vec(), self.in_types));
         }
     }
 
@@ -338,11 +338,16 @@ impl Checker<'_> {
             Type::None | Type::Error => {}
             _ => match self.error_type_of(a) {
                 Ok(t) => {
-                    if t.is_closed() {
-                        self.error_set.insert(t);
+                    if !t.is_closed() && self.func.is_none() && self.in_types {
+                        self.err(
+                            Diagnostic::error(span, format!("`{t}` can't be used as an error type here"))
+                                .with_note("an error type with type parameters can be named only in the signature or body of a function"),
+                        );
+                    } else {
+                        self.note_error(&t);
                     }
                 }
-                Err(why @ (NotError::Open | NotError::Param)) => self.not_an_error(span, a, why),
+                Err(why @ NotError::Param) => self.not_an_error(span, a, why),
                 Err(_) => self.err(
                     Diagnostic::error(span, format!("`{a}` can't be raised"))
                         .with_primary_label(format!("`{param}` is `{a}` here"))
@@ -386,6 +391,141 @@ impl Checker<'_> {
         }
     }
 
+    // ----- open generic error types ---------------------------------------
+
+    /// Register an error type that appears in the current function: a
+    /// closed one gets a variant of the program's error enum; one that
+    /// mentions type parameters (`RuleFailed[E]`) is remembered for the
+    /// function's bounds and for [`Checker::finish_errors`].
+    pub(super) fn note_error(&mut self, t: &Type) {
+        if t.is_closed() {
+            self.error_set.insert(t.clone());
+        } else if matches!(t, Type::Named(..)) && self.func.is_some() {
+            if let Some(g) = self.cur_fn {
+                let e = self.fn_errs.entry(g).or_default();
+                if !e.open.contains(t) {
+                    e.open.push(t.clone());
+                }
+            }
+        }
+    }
+
+    /// The error types a function's signature mentions: its `raises` clause
+    /// and the error arguments of its parameter and return types.
+    pub(super) fn note_sig_errors(&mut self, sig: &FuncSig) {
+        for t in &sig.raises {
+            self.note_error(t);
+        }
+        let mut found = Vec::new();
+        for t in sig.params.iter().map(|p| &p.ty).chain([&sig.ret]) {
+            self.error_args_in(t, &mut found);
+        }
+        for t in found {
+            self.note_error(&t);
+        }
+    }
+
+    fn error_args_in(&self, t: &Type, out: &mut Vec<Type>) {
+        match t {
+            Type::Optional(x) | Type::List(x) => self.error_args_in(x, out),
+            Type::Tuple(xs) => xs.iter().for_each(|x| self.error_args_in(x, out)),
+            Type::Named(id, _, args) => {
+                let params = &self.typed.types[id.0 as usize].params;
+                for (p, a) in params.iter().zip(args) {
+                    if self.typed.error_params.contains(&p.id)
+                        && matches!(a, Type::Named(..))
+                        && self.error_type_of(a).is_ok()
+                    {
+                        out.push(a.clone());
+                    }
+                    self.error_args_in(a, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// After every body is checked: which open error types each function
+    /// needs `__Error` for (its own, plus its callees' as it instantiates
+    /// them), and which closed instantiations of them the program reaches.
+    pub(super) fn finish_errors(&mut self) {
+        let fn_errs = std::mem::take(&mut self.fn_errs);
+        let mut bounds: HashMap<FuncId, Vec<Type>> =
+            fn_errs.iter().map(|(f, e)| (*f, e.open.clone())).collect();
+        loop {
+            let mut add: Vec<(FuncId, Type)> = Vec::new();
+            for (g, e) in &fn_errs {
+                for (h, map) in &e.calls {
+                    for t in bounds.get(h).into_iter().flatten() {
+                        let s = t.subst(map);
+                        if !s.is_closed()
+                            && s.depth() <= MAX_ERROR_DEPTH
+                            && !bounds[g].contains(&s)
+                            && !add.contains(&(*g, s.clone()))
+                        {
+                            add.push((*g, s));
+                        }
+                    }
+                }
+            }
+            if add.is_empty() {
+                break;
+            }
+            for (g, t) in add {
+                bounds.entry(g).or_default().push(t);
+            }
+        }
+        // Closed instantiations: start from every function as written, and
+        // follow each call whose type arguments become closed.
+        type Inst = Vec<(TypeParamId, Type)>;
+        let mut seen: HashSet<(FuncId, String)> = HashSet::new();
+        let mut work: Vec<(FuncId, Inst)> = fn_errs.keys().map(|f| (*f, Vec::new())).collect();
+        // A contract's default hooks are instantiated by each implementation.
+        for i in 0..self.typed.types.len() {
+            let id = DefId(i as u32);
+            let Some(imp) = self.typed.imp(id) else {
+                continue;
+            };
+            let Some(cid) = imp.contract else { continue };
+            let Some(cinfo) = self.typed.contract(cid) else {
+                continue;
+            };
+            let map: Inst = self.typed.types[cid.0 as usize]
+                .params
+                .iter()
+                .zip(&imp.args)
+                .map(|(p, a)| (p.id, a.clone()))
+                .collect();
+            if map.iter().all(|(_, t)| t.is_closed()) {
+                for h in cinfo.hooks.iter().filter(|h| !h.required) {
+                    work.push((h.func, map.clone()));
+                }
+            }
+        }
+        while let Some((g, sigma)) = work.pop() {
+            if !seen.insert((g, format!("{sigma:?}"))) {
+                continue;
+            }
+            let Some(e) = fn_errs.get(&g) else { continue };
+            for t in &e.open {
+                let s = t.subst(&sigma);
+                if s.is_closed() {
+                    self.error_set.insert(s);
+                }
+            }
+            for (h, m) in &e.calls {
+                let m2: Inst = m.iter().map(|(p, t)| (*p, t.subst(&sigma))).collect();
+                if m2
+                    .iter()
+                    .all(|(_, t)| t.is_closed() && t.depth() <= MAX_ERROR_DEPTH)
+                {
+                    work.push((*h, m2));
+                }
+            }
+        }
+        self.typed.error_bounds = bounds.into_iter().filter(|(_, v)| !v.is_empty()).collect();
+    }
+
     // ----- where errors go ------------------------------------------------
 
     /// Record that a call can raise.
@@ -413,9 +553,6 @@ impl Checker<'_> {
             }
             return;
         };
-        if sig.raises.is_empty() {
-            return;
-        }
         // The callee's declared set, as this call instantiates it.
         let map: Vec<(TypeParamId, Type)> = if let Some(m) = self.hook_maps.get(&call.span) {
             m.clone()
@@ -428,6 +565,18 @@ impl Checker<'_> {
         } else {
             Vec::new()
         };
+        if !map.is_empty() && self.func.is_some() {
+            if let Some(g) = self.cur_fn {
+                self.fn_errs
+                    .entry(g)
+                    .or_default()
+                    .calls
+                    .push((f, map.clone()));
+            }
+        }
+        if sig.raises.is_empty() {
+            return;
+        }
         // An argument that isn't an error type was reported where it was
         // checked; it doesn't add an error here.
         let raises: Vec<Type> = subst_raises(&sig.raises, &map)
@@ -439,9 +588,7 @@ impl Checker<'_> {
             return;
         }
         for t in &raises {
-            if t.is_closed() {
-                self.error_set.insert(t.clone());
-            }
+            self.note_error(t);
         }
         self.typed.raising_calls.insert(call.span, raises.clone());
         let name_span = match &func.kind {
@@ -631,9 +778,7 @@ impl Checker<'_> {
                 }
                 match self.error_type_of(&t) {
                     Ok(id) => {
-                        if id.is_closed() {
-                            self.error_set.insert(id.clone());
-                        }
+                        self.note_error(&id);
                         self.typed.raises_at.insert(stmt.span, id.clone());
                         self.raise_out(vec![Raised {
                             ty: id,

@@ -637,7 +637,10 @@ impl Gen<'_> {
             self.indent -= 1;
             self.line("}");
         }
-        if !typed.error_types.is_empty() || !typed.error_params.is_empty() {
+        if !typed.error_types.is_empty()
+            || !typed.error_params.is_empty()
+            || !typed.error_bounds.is_empty()
+        {
             self.line("");
             self.line("/// Every error type of the program: all fallible functions share it.");
             self.line("#[derive(Clone)]");
@@ -1162,10 +1165,23 @@ impl Gen<'_> {
             ret
         };
         let gen = generic_params(&sig.tparams, true, self.typed);
+        // An error type with type parameters (`RuleFailed[E]`) is raised and
+        // caught through the `__Error` trait, which the item must require.
+        let wh = match self.typed.error_bounds.get(&self.func) {
+            Some(ts) => {
+                let mut ts: Vec<String> = ts
+                    .iter()
+                    .map(|t| format!("{}: crate::__Error", rust_type(t, self.typed)))
+                    .collect();
+                ts.sort();
+                format!(" where {}", ts.join(", "))
+            }
+            None => String::new(),
+        };
         self.targets.clear();
         self.caught.clear();
         self.line(&format!(
-            "pub(crate) fn {name}{gen}({}) -> {ret} {{",
+            "pub(crate) fn {name}{gen}({}) -> {ret}{wh} {{",
             params.join(", ")
         ));
         self.indent += 1;
@@ -1243,7 +1259,7 @@ impl Gen<'_> {
                     Some(v) => {
                         let t = self.typed.raises_at[&stmt.span].clone();
                         let v = self.expr(v);
-                        if let Type::Param(..) = t {
+                        if !t.is_closed() {
                             format!(
                                 "<{} as crate::__Error>::raise({v})",
                                 rust_type(&t, self.typed)
@@ -1332,7 +1348,7 @@ impl Gen<'_> {
             Some(b) if types.len() == 1 => {
                 let id = self.typed.res.bindings[&b.span];
                 let t = rust_type(&self.typed.local_types[id.0 as usize], self.typed);
-                if let Type::Param(..) = &types[0] {
+                if !types[0].is_closed() {
                     format!(
                         "let {}: {t} = <{} as crate::__Error>::caught(&{c}).unwrap();",
                         mangle("v", &b.name),
@@ -1393,7 +1409,7 @@ impl Gen<'_> {
         let mut param_alts: Vec<(&ExceptArm, &Type, &TPat)> = Vec::new();
         for (arm, alts) in arms.iter().zip(&info.arms) {
             for (t, tp) in alts {
-                if let Type::Param(..) = t {
+                if !t.is_closed() {
                     param_alts.push((arm, t, tp));
                     continue;
                 }

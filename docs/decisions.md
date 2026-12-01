@@ -374,15 +374,23 @@ rule: push the complexity into the compiler, not the user. `Result`, `Ok`,
 - **Error types.** An error is a value of a user-declared `record` or `enum`.
   Not `str`, `int`, an optional, a tuple, a list, a newtype or a contract. A
   type alias that names an allowed type is fine. Errors are otherwise
-  ordinary data. (OURO-4) A generic `record` or `enum` is an error type when
-  its type arguments are concrete: `Problem[int]` and `Problem[str]` are
+  ordinary data. (OURO-4) A generic `record` or `enum` is an error type:
+  `Problem[int]` and `Problem[str]` are
   different error types, so `raises Problem[int] | Problem[str]` lists two.
   `except Problem[int](value=v):` and `except Problem[int] as p:` name the
   instantiation (type arguments are written only in `except`; a `match`
   subject already fixes them); a bare `except Problem:` catches every
   instantiation that reaches the `try`, and with a sub-pattern or `as` it
-  needs exactly one. `Problem[T]` inside generic code is rejected ("the type
-  arguments of an error type must be concrete types") until OURO-5.
+  needs exactly one. (OURO-5) Inside generic code the type arguments may
+  mention the function's type parameters: `def check[E](e: E) -> int raises
+  RuleFailed[E]`, a contract hook `raises Problem[S]`. `RuleFailed[E]` is then
+  an error type like any other: raised, propagated, caught (`except
+  RuleFailed[E] as f:`, `except RuleFailed:`) and re-raised. Each call
+  instantiates it, so `run(..., Bad(...))` raises `RuleFailed[Bad]`. Such a
+  type can't sit at an error position inside a type declaration
+  (`rules: list[Rule[T, Problem[T]]]` in a `record`): only functions bind
+  the parameters ("can be named only in the signature or body of a
+  function").
 - **`raises`.** `def f(...) -> T raises E1 | E2:` follows the return type and is
   a set of nominal types. A `def` without `raises` can't fail. Allowed on
   functions, methods and hooks; not on a `property` (use a method) and not on
@@ -413,8 +421,7 @@ rule: push the complexity into the compiler, not the user. `Result`, `Ok`,
   types and error parameters, a value goes to the clauses for its concrete
   type first, then to those for parameters in source order, then passes up.
   An implementation hook's set must be a subset of the contract hook's after
-  substituting its `implements` arguments. Open instantiations such as
-  `RuleFailed[E]` inside generic code are deferred (OURO-5).
+  substituting its `implements` arguments.
 - **`raise`.** `raise e` is a statement that leaves the function. A bare
   `raise` inside an `except` block raises the error being handled again.
   `raise ... from` is rejected: put the cause in a field of the error. Success

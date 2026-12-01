@@ -101,6 +101,17 @@ impl Type {
         }
     }
 
+    /// How deeply type constructors nest: `int` is 1, `list[list[int]]` 3.
+    pub fn depth(&self) -> usize {
+        1 + match self {
+            Type::Optional(t) | Type::List(t) => t.depth(),
+            Type::Tuple(ts) | Type::Named(_, _, ts) => {
+                ts.iter().map(Type::depth).max().unwrap_or(0)
+            }
+            _ => 0,
+        }
+    }
+
     /// The declaration of a named type.
     pub fn def_id(&self) -> Option<DefId> {
         match self {
