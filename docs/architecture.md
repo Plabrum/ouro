@@ -336,12 +336,25 @@ generated `unwrap` can never fail.
 ### Errors lowering
 
 Errors are early returns; nothing unwinds. The checker records every error
-type used in a `raises` clause or a `raise` (`Typed::error_types`). Codegen
-emits one crate-level enum `__Raised` with a variant per error type, and every
-function that can raise returns `Result<T, __Raised>` (functions that can't
-are unchanged). Because all of them share one error type, "implementation
-raises a subset of its contract hook" and "callee raises a subset of the
-caller" need no conversions.
+type used in a `raises` clause or a `raise`, or passed at an error-parameter
+position (`Typed::error_types`). Raises sets are `Type`s: closed instantiations
+of records and enums (`Problem[int]`, one variant each) and error type
+parameters, which are opaque in generic code (`Typed::error_params`). A call's
+set is the callee's declared set substituted with the call's type arguments
+(`instances`, or the contract value's arguments for a hook); a call whose set
+comes out empty (`E := None`) is recorded in `Typed::silent_calls`, not in
+`raising_calls`. Codegen
+emits one crate-level enum `__Raised` with a variant per closed error type, and
+every function that can raise returns `Result<T, __Raised>` (functions that
+can't are unchanged); the declared set decides, so a function that only
+`raises E` is still fallible whatever `E` becomes. Because all of them share
+one error type, "implementation raises a subset of its contract hook" and
+"callee raises a subset of the caller" need no conversions. A trait
+`__Error { raise, caught }` is implemented for each error type and for `()`;
+error type parameters get a `+ crate::__Error` bound, and generic code raises
+and catches through it. A silent call lowers to
+`match c { Ok(v) => v, Err(_) => unreachable!() }`. A contract struct whose
+parameter appears only in `raises` carries a `PhantomData` for it.
 
 - A failing call is `match call { Ok(v) => v, Err(e) => <propagate> }`, an
   expression, so it works in any expression position. *Propagate* is
@@ -352,7 +365,9 @@ caller" need no conversions.
 - `try` is `let r = 'try: { body; Ok(()) };` followed by
   `if let Err(c) = r { 'h: { ... } }`. The handler tests each clause in turn,
   by error type and then the same pattern code `match` uses, and breaks out of
-  `'h` after the clause body; if no clause matches, the error is propagated.
+  `'h` after the clause body; clauses for error type parameters follow as
+  `if let Some(p) = <E as __Error>::caught(&c)` tests in source order; if no
+  clause matches, the error is propagated.
   Handler bodies are generated after the `try` target is popped, so their own
   failures go to the enclosing target.
 - Labeled `break` can't cross a closure, so a comprehension that contains a

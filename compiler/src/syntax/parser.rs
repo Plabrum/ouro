@@ -1688,6 +1688,22 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// The type arguments after an opening `[`, through the closing `]`.
+    fn type_arg_list(&mut self) -> PResult<Vec<TypeExpr>> {
+        let mut args = Vec::new();
+        loop {
+            args.push(self.type_expr()?);
+            if !self.eat(&T::Comma) {
+                break;
+            }
+            if self.at(&T::RBracket) {
+                break;
+            }
+        }
+        self.expect(&T::RBracket, "`]` after the type arguments")?;
+        Ok(args)
+    }
+
     fn type_atom(&mut self) -> PResult<TypeExpr> {
         match self.peek().clone() {
             T::None => {
@@ -1705,16 +1721,7 @@ impl<'a> Parser<'a> {
                 };
                 let mut args = Vec::new();
                 if self.eat(&T::LBracket) {
-                    loop {
-                        args.push(self.type_expr()?);
-                        if !self.eat(&T::Comma) {
-                            break;
-                        }
-                        if self.at(&T::RBracket) {
-                            break;
-                        }
-                    }
-                    self.expect(&T::RBracket, "`]` after the type arguments")?;
+                    args = self.type_arg_list()?;
                 }
                 Ok(TypeExpr {
                     kind: TypeExprKind::Name { name, args },
@@ -2589,7 +2596,14 @@ impl<'a> Parser<'a> {
         let colon = self.colon_or_missing("after the `case` pattern");
         // A lone capitalized name may be a half-typed case; anything else
         // keeps the names it binds.
-        let lone_ctor = matches!(&pattern.kind, PatternKind::Ctor { args: None, .. });
+        let lone_ctor = matches!(
+            &pattern.kind,
+            PatternKind::Ctor {
+                args: None,
+                targs: None,
+                ..
+            }
+        );
         // A lone lowercase name may be the start of a longer one, which the
         // lines below it use: they are dropped, not checked against `f`.
         let half_typed_binding = self.colon_was_missing
@@ -2725,13 +2739,22 @@ impl<'a> Parser<'a> {
                     None
                 };
                 return Ok(Pattern {
-                    kind: PatternKind::Ctor { name, args },
+                    kind: PatternKind::Ctor {
+                        name,
+                        targs: None,
+                        args,
+                    },
                     span: self.since(span.start),
                 });
             }
             T::Name(n) if n.starts_with(|c: char| c.is_uppercase()) => {
                 self.bump();
                 let name = Ident { name: n, span };
+                let targs = if self.eat(&T::LBracket) {
+                    Some(self.type_arg_list()?)
+                } else {
+                    None
+                };
                 let args = if self.at(&T::LParen) {
                     self.bump();
                     Some(self.nested(|p| p.pattern_args())?)
@@ -2739,7 +2762,7 @@ impl<'a> Parser<'a> {
                     None
                 };
                 return Ok(Pattern {
-                    kind: PatternKind::Ctor { name, args },
+                    kind: PatternKind::Ctor { name, targs, args },
                     span: self.since(span.start),
                 });
             }
@@ -4062,10 +4085,13 @@ newtype Bad str
             PatternKind::Literal(Literal::Bool(v)) => v.to_string(),
             PatternKind::Literal(Literal::Float(v)) => v.to_string(),
             PatternKind::None => "None".into(),
-            PatternKind::Ctor { name, args: None } => name.name.clone(),
+            PatternKind::Ctor {
+                name, args: None, ..
+            } => name.name.clone(),
             PatternKind::Ctor {
                 name,
                 args: Some(args),
+                ..
             } => {
                 let args: Vec<String> = args
                     .iter()

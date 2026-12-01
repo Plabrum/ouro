@@ -275,9 +275,36 @@ fn generics(args: &[Type], typed: &Typed) -> String {
     format!("<{}>", parts.join(", "))
 }
 
+/// The parameters of contract `id` that no constant or hook mentions except
+/// through the contract itself (an error type used only in `raises`): the
+/// struct holds a marker for each.
+fn phantom_params(id: DefId, typed: &Typed) -> Vec<usize> {
+    let Some(info) = typed.contract(id) else {
+        return Vec::new();
+    };
+    let mut tys: Vec<&Type> = info.consts.iter().map(|k| &k.ty).collect();
+    for h in &info.hooks {
+        if let Some(sig) = &typed.sigs[h.func.0 as usize] {
+            tys.extend(sig.params.iter().map(|p| &p.ty));
+            tys.push(&sig.ret);
+        }
+    }
+    typed.types[id.0 as usize]
+        .params
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| !tys.iter().any(|t| t.mentions(p.id)))
+        .map(|(k, _)| k)
+        .collect()
+}
+
 /// The declared generic parameters of a Rust item: `<t_T: Clone, ...>`.
 /// `eq`: also require `PartialEq` of the parameters declared `T: Eq`.
-fn generic_params(params: &[crate::sema::check::TypeParamInfo], bounds: bool) -> String {
+fn generic_params(
+    params: &[crate::sema::check::TypeParamInfo],
+    bounds: bool,
+    typed: &Typed,
+) -> String {
     if params.is_empty() {
         return String::new();
     }
@@ -285,10 +312,17 @@ fn generic_params(params: &[crate::sema::check::TypeParamInfo], bounds: bool) ->
         .iter()
         .map(|p| {
             let n = mangle("t", &p.name);
+            // A type parameter that stands for an error type can be raised
+            // and caught through the program's `__Error` trait.
+            let err = if typed.error_params.contains(&p.id) {
+                " + crate::__Error"
+            } else {
+                ""
+            };
             match (bounds, p.eq) {
                 (false, _) => n,
-                (true, true) => format!("{n}: Clone + PartialEq + ::ouro_rt::Nullable"),
-                (true, false) => format!("{n}: Clone + ::ouro_rt::Nullable"),
+                (true, true) => format!("{n}: Clone + PartialEq + ::ouro_rt::Nullable{err}"),
+                (true, false) => format!("{n}: Clone + ::ouro_rt::Nullable{err}"),
             }
         })
         .collect();
@@ -521,21 +555,13 @@ impl Gen<'_> {
         self.out.push('\n');
     }
 
-    fn error_type(&self, t: DefId) -> Type {
-        Type::Named(
-            t,
-            self.typed.types[t.0 as usize].name.as_str().into(),
-            Vec::new(),
-        )
-    }
-
     /// `crate::__Raised::Ek` for error type `t`.
-    fn raised_variant(&self, t: DefId) -> String {
+    fn raised_variant(&self, t: &Type) -> String {
         let k = self
             .typed
             .error_types
             .iter()
-            .position(|&e| e == t)
+            .position(|e| e == t)
             .expect("an error type is registered");
         format!("crate::__Raised::E{k}")
     }
@@ -559,6 +585,12 @@ impl Gen<'_> {
     /// `rhs`, a call that can raise, as its success value; the error goes to
     /// the current target.
     fn failing(&self, span: Span, rhs: String) -> String {
+        if self.typed.silent_calls.contains(&span) {
+            // Its error type is `None`: it can't fail.
+            return format!(
+                "match {rhs} {{ ::std::result::Result::Ok(__v) => __v, ::std::result::Result::Err(_) => ::std::unreachable!() }}"
+            );
+        }
         if !self.typed.raising_calls.contains_key(&span) {
             return rhs;
         }
@@ -605,15 +637,40 @@ impl Gen<'_> {
             self.indent -= 1;
             self.line("}");
         }
-        if !typed.error_types.is_empty() {
+        if !typed.error_types.is_empty() || !typed.error_params.is_empty() {
             self.line("");
             self.line("/// Every error type of the program: all fallible functions share it.");
             self.line("#[derive(Clone)]");
             self.line("pub(crate) enum __Raised {");
-            for (i, &t) in typed.error_types.iter().enumerate() {
-                let ty = rust_type(&self.error_type(t), typed);
+            for (i, t) in typed.error_types.iter().enumerate() {
+                let ty = rust_type(t, typed);
                 self.line(&format!("    E{i}({ty}),"));
             }
+            self.line("}");
+            // How generic code raises and catches a value of an error type
+            // parameter: one implementation per error type.
+            self.line("");
+            self.line("pub(crate) trait __Error: ::std::clone::Clone + Sized {");
+            self.line("    fn raise(self) -> crate::__Raised;");
+            self.line("    fn caught(r: &crate::__Raised) -> ::std::option::Option<Self>;");
+            self.line("}");
+            for (i, t) in typed.error_types.iter().enumerate() {
+                let ty = rust_type(t, typed);
+                self.line(&format!("impl crate::__Error for {ty} {{"));
+                self.line(&format!(
+                    "    fn raise(self) -> crate::__Raised {{ crate::__Raised::E{i}(self) }}"
+                ));
+                self.line("    fn caught(r: &crate::__Raised) -> ::std::option::Option<Self> {");
+                self.line(&format!(
+                    "        match r {{ crate::__Raised::E{i}(v) => ::std::option::Option::Some(v.clone()), _ => ::std::option::Option::None }}"
+                ));
+                self.line("    }");
+                self.line("}");
+            }
+            // `None` raises nothing.
+            self.line("impl crate::__Error for () {");
+            self.line("    fn raise(self) -> crate::__Raised { ::std::unreachable!() }");
+            self.line("    fn caught(_: &crate::__Raised) -> ::std::option::Option<Self> { ::std::option::Option::None }");
             self.line("}");
         }
         self.line("");
@@ -718,7 +775,10 @@ impl Gen<'_> {
         };
         let (e, d) = (mangle("e", name), mangle("d", name));
         let params = &typed.types[id.0 as usize].params;
-        let (decl_gen, use_gen) = (generic_params(params, false), generic_params(params, false));
+        let (decl_gen, use_gen) = (
+            generic_params(params, false, typed),
+            generic_params(params, false, typed),
+        );
         self.line(derive);
         let walk = drop_walk(typed, id);
         let field = rc_field(walk.is_some(), &format!("{d}{use_gen}"));
@@ -823,7 +883,7 @@ impl Gen<'_> {
         };
         let (r, d) = (mangle("r", name), mangle("d", name));
         let params = &typed.types[id.0 as usize].params;
-        let gen = generic_params(params, false);
+        let gen = generic_params(params, false, typed);
         self.line(derive);
         let walk = drop_walk(typed, id);
         let field = rc_field(walk.is_some(), &format!("{d}{gen}"));
@@ -869,7 +929,7 @@ impl Gen<'_> {
         let info = typed.contract(id).expect("a contract");
         let name = &typed.types[id.0 as usize].name;
         let params = &typed.types[id.0 as usize].params;
-        let gen = generic_params(params, false);
+        let gen = generic_params(params, false, typed);
         let c = mangle("c", name);
         self.line("#[derive(Clone)]");
         self.line(&format!("pub(crate) struct {c}{gen} {{"));
@@ -900,6 +960,12 @@ impl Gen<'_> {
                 ret
             );
             self.line(&line);
+        }
+        for k in phantom_params(id, typed) {
+            let t = mangle("t", &params[k].name);
+            self.line(&format!(
+                "    pub(crate) __ph{k}: ::std::marker::PhantomData<fn() -> {t}>,"
+            ));
         }
         self.line("}");
         self.line(&format!("impl{gen} ::ouro_rt::Nullable for {c}{gen} {{}}"));
@@ -957,6 +1023,9 @@ impl Gen<'_> {
             self.tail = false;
             let v = self.expr(&c.value);
             self.line(&format!("    {}: {v},", mangle("v", &k.name)));
+        }
+        for k in phantom_params(cid, typed) {
+            self.line(&format!("    __ph{k}: ::std::marker::PhantomData,"));
         }
         for h in &cinfo.hooks {
             let target = if imp.funcs.iter().any(|(n, _)| *n == h.name) {
@@ -1092,7 +1161,7 @@ impl Gen<'_> {
         } else {
             ret
         };
-        let gen = generic_params(&sig.tparams, true);
+        let gen = generic_params(&sig.tparams, true, self.typed);
         self.targets.clear();
         self.caught.clear();
         self.line(&format!(
@@ -1172,9 +1241,16 @@ impl Gen<'_> {
             StmtKind::Raise(value) => {
                 let e = match value {
                     Some(v) => {
-                        let t = self.typed.raises_at[&stmt.span];
+                        let t = self.typed.raises_at[&stmt.span].clone();
                         let v = self.expr(v);
-                        format!("{}({v})", self.raised_variant(t))
+                        if let Type::Param(..) = t {
+                            format!(
+                                "<{} as crate::__Error>::raise({v})",
+                                rust_type(&t, self.typed)
+                            )
+                        } else {
+                            format!("{}({v})", self.raised_variant(&t))
+                        }
                     }
                     None => {
                         let c = self
@@ -1256,11 +1332,19 @@ impl Gen<'_> {
             Some(b) if types.len() == 1 => {
                 let id = self.typed.res.bindings[&b.span];
                 let t = rust_type(&self.typed.local_types[id.0 as usize], self.typed);
-                format!(
-                    "let {}: {t} = match &{c} {{ {}(__x) => __x.clone(), _ => ::std::unreachable!() }};",
-                    mangle("v", &b.name),
-                    self.raised_variant(types[0])
-                )
+                if let Type::Param(..) = &types[0] {
+                    format!(
+                        "let {}: {t} = <{} as crate::__Error>::caught(&{c}).unwrap();",
+                        mangle("v", &b.name),
+                        rust_type(&types[0], self.typed)
+                    )
+                } else {
+                    format!(
+                        "let {}: {t} = match &{c} {{ {}(__x) => __x.clone(), _ => ::std::unreachable!() }};",
+                        mangle("v", &b.name),
+                        self.raised_variant(&types[0])
+                    )
+                }
             }
             _ => String::new(),
         };
@@ -1305,14 +1389,17 @@ impl Gen<'_> {
         self.line(&format!("{h}: {{"));
         self.indent += 1;
         self.caught.push(Some(c.clone()));
+        // Clauses for error parameters run after those for concrete types.
+        let mut param_alts: Vec<(&ExceptArm, &Type, &TPat)> = Vec::new();
         for (arm, alts) in arms.iter().zip(&info.arms) {
             for (t, tp) in alts {
-                let ty = rust_type(&self.error_type(*t), self.typed);
+                if let Type::Param(..) = t {
+                    param_alts.push((arm, t, tp));
+                    continue;
+                }
+                let ty = rust_type(t, self.typed);
                 let s = format!("__s{n}");
-                self.line(&format!(
-                    "if let {}(__v) = &{c} {{",
-                    self.raised_variant(*t)
-                ));
+                self.line(&format!("if let {}(__v) = &{c} {{", self.raised_variant(t)));
                 self.indent += 1;
                 self.line(&format!("let {s}: {ty} = __v.clone();"));
                 let alts = if has_binds(tp) {
@@ -1326,6 +1413,24 @@ impl Gen<'_> {
                 self.indent -= 1;
                 self.line("}");
             }
+        }
+        for (arm, t, tp) in &param_alts {
+            let ty = rust_type(t, self.typed);
+            let s = format!("__s{n}");
+            self.line(&format!(
+                "if let ::std::option::Option::Some({s}) = <{ty} as crate::__Error>::caught(&{c}) {{"
+            ));
+            self.indent += 1;
+            let alts = if has_binds(tp) {
+                expand_or(tp)
+            } else {
+                vec![(*tp).clone()]
+            };
+            for alt in &alts {
+                self.arm_alt(alt, &s, arm.guard.as_ref(), &arm.body, &h);
+            }
+            self.indent -= 1;
+            self.line("}");
         }
         self.caught.pop();
         if info.covered.len() < info.types.len() {

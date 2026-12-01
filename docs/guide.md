@@ -583,8 +583,8 @@ Add `implements Eq` to an enum to compare values with `==`.
 
 Ouro has Python's `raise`, `try` and `except`, with one difference: errors
 are typed, and a function lists the ones it can raise. An error is a value of
-a `record` or `enum` you declare (not a string, and not a generic type). A
-function without `raises` can't fail.
+a `record` or `enum` you declare (not a string). A function without `raises`
+can't fail.
 
 ```ouro
 enum AgeError:
@@ -689,6 +689,41 @@ function, with a `return` or a `raise`.
 
 A call that can raise, and returns something other than `None`, can't be a
 bare statement: write `_ = f()` to discard the value.
+
+An error type can be generic when its type arguments are concrete types.
+`Problem[int]` and `Problem[str]` are different error types, and `except`
+names the one it wants. A bare `except Problem:` catches every instantiation.
+
+```ouro
+record Problem[T]:
+    value: T
+
+def first(n: int, tag: str) -> int raises Problem[int] | Problem[str]:
+    if n == 0:
+        raise Problem(value=tag)
+    if n < 0:
+        raise Problem(value=n)
+    return n
+
+def describe(n: int) -> str:
+    try:
+        return f"ok {first(n, 'zero')}"
+    except Problem[int](value=v):
+        return f"int problem {v}"
+    except Problem[str] as p:
+        return f"str problem {p.value}"
+
+def main() -> None:
+    print(describe(1))
+    print(describe(0))
+    print(describe(-4))
+```
+
+```output
+ok 1
+str problem zero
+int problem -4
+```
 
 ### Generics
 
@@ -875,6 +910,54 @@ hello: hello ann!
 hi: HI ann
 hello bo
 ```
+
+A contract's hooks can have an error type of their own: a type parameter that
+appears in `raises`. Each implementation says what it is (`None` means the
+hook raises nothing), and generic code names it like any type parameter, so
+an engine can pass an implementation's errors through without knowing them.
+
+```ouro
+record OrderError:
+    reason: str
+
+contract Rule[S, E]:
+    id: str
+    def check(source: S) -> bool raises E
+
+module Positive implements Rule[int, OrderError]:
+    id = "positive"
+
+    def check(source: int) -> bool raises OrderError:
+        if source == 13:
+            raise OrderError(reason="unlucky")
+        return source > 0
+
+module Always implements Rule[int, None]:
+    id = "always"
+
+    def check(source: int) -> bool:
+        return True
+
+def count_passing[S, E](rule: Rule[S, E], xs: list[S]) -> int raises E:
+    return len([x for x in xs if rule.check(x)])
+
+def main() -> None:
+    print(count_passing(Always, [1, 2, 3]))
+    try:
+        print(count_passing(Positive, [1, 2, 13]))
+    except OrderError(reason=r):
+        print(f"failed: {r}")
+```
+
+```output
+3
+failed: unlucky
+```
+
+`count_passing(Always, ...)` needs no `try`, because `Always`'s error type is
+`None`: the call can't fail. Inside `count_passing`, `E` is opaque. It can be
+passed up, caught (`except _`, or `except E as e:`) and raised again, but not
+constructed or inspected.
 
 Anything that must hold for every implementation (checking for duplicate
 ids, say) is an ordinary function outside the contract, so no implementation

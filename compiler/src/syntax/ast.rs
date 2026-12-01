@@ -423,6 +423,8 @@ pub enum PatternKind {
     /// `args` is `None` when written without parentheses.
     Ctor {
         name: Ident,
+        /// `Problem[int]`: type arguments, written only in `except`.
+        targs: Option<Vec<TypeExpr>>,
         args: Option<Vec<PatArg>>,
     },
     /// `A | B | ...`, flattened.

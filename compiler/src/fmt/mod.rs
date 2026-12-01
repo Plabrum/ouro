@@ -982,19 +982,28 @@ impl<'a> Formatter<'a> {
                 }
             }
             PatternKind::None => "None".into(),
-            PatternKind::Ctor { name, args } => match args {
-                None => name.name.clone(),
-                Some(args) => {
-                    let args: Vec<String> = args
-                        .iter()
-                        .map(|a| match &a.name {
-                            Some(n) => format!("{}={}", n.name, self.pattern_text(&a.pat)),
-                            None => self.pattern_text(&a.pat),
-                        })
-                        .collect();
-                    format!("{}({})", name.name, args.join(", "))
+            PatternKind::Ctor { name, targs, args } => {
+                let head = match targs {
+                    None => name.name.clone(),
+                    Some(ts) => {
+                        let ts: Vec<String> = ts.iter().map(|t| self.type_text(t)).collect();
+                        format!("{}[{}]", name.name, ts.join(", "))
+                    }
+                };
+                match args {
+                    None => head,
+                    Some(args) => {
+                        let args: Vec<String> = args
+                            .iter()
+                            .map(|a| match &a.name {
+                                Some(n) => format!("{}={}", n.name, self.pattern_text(&a.pat)),
+                                None => self.pattern_text(&a.pat),
+                            })
+                            .collect();
+                        format!("{head}({})", args.join(", "))
+                    }
                 }
-            },
+            }
             PatternKind::Or(alts) => alts
                 .iter()
                 .map(|x| self.pattern_text(x))

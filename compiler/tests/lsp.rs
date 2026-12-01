@@ -1654,3 +1654,89 @@ def run() -> None raises ParseError | Other:
         .to_string()
         .contains("can raise"));
 }
+
+/// Error type parameters: inside generic code a call can raise `E`; at a
+/// call, the type the argument binds; with `None`, nothing, so no token.
+#[test]
+fn error_parameters_show_in_hover_and_tokens() {
+    let src = "\
+record OrderError:
+    reason: str
+
+contract Rule[S, E]:
+    id: str
+    def check(source: S) -> bool raises E
+
+module Positive implements Rule[int, OrderError]:
+    id = \"positive\"
+
+    def check(source: int) -> bool raises OrderError:
+        raise OrderError(reason=\"no\")
+
+module Always implements Rule[int, None]:
+    id = \"always\"
+
+    def check(source: int) -> bool:
+        return True
+
+def run[S, E](rule: Rule[S, E], x: S) -> bool raises E:
+    return rule.check(x)
+
+def main() -> None:
+    print(run(Always, 1))
+    try:
+        print(run(Positive, 1))
+    except OrderError:
+        print(\"failed\")
+";
+    let mut c = Client::start();
+    c.initialize();
+    let uri = "file:///tmp/error_params.ouro";
+    c.open(uri, src);
+    assert_eq!(c.diagnostics(uri), Vec::<Value>::new());
+    let pos = |needle: &str| {
+        let line = src.lines().position(|l| l.contains(needle)).unwrap();
+        let col = src.lines().nth(line).unwrap().find(needle).unwrap();
+        (line as u64, col as u64)
+    };
+    // In the generic body the hook raises `E`.
+    let (l, col) = pos("rule.check(x)");
+    let hover = hover_text(&mut c, uri, l, col + 6);
+    assert!(
+        hover.as_str().unwrap().ends_with("\n\ncan raise E"),
+        "{hover}"
+    );
+    // At a call, the argument fixes it.
+    let (l, col) = pos("run(Positive, 1)");
+    let hover = hover_text(&mut c, uri, l, col);
+    assert!(
+        hover
+            .as_str()
+            .unwrap()
+            .ends_with("\n\ncan raise OrderError"),
+        "{hover}"
+    );
+    // `E` is `None` here: nothing to raise, so no hover line and no token.
+    let (l_always, col_always) = pos("run(Always, 1)");
+    assert!(!hover_text(&mut c, uri, l_always, col_always)
+        .to_string()
+        .contains("can raise"));
+    let r = c.request(
+        "textDocument/semanticTokens/full",
+        json!({ "textDocument": { "uri": uri } }),
+    );
+    let data = r["result"]["data"].as_array().unwrap();
+    let mut line = 0u64;
+    let mut col = 0u64;
+    let mut tokens = Vec::new();
+    for t in data.chunks(5) {
+        let dl = t[0].as_u64().unwrap();
+        line += dl;
+        col = if dl > 0 { 0 } else { col } + t[1].as_u64().unwrap();
+        tokens.push((line, col));
+    }
+    assert!(!tokens.contains(&(l_always, col_always)), "{tokens:?}");
+    assert!(tokens.contains(&pos("run(Positive, 1)")), "{tokens:?}");
+    let (l, col) = pos("check(x)");
+    assert!(tokens.contains(&(l, col)), "{tokens:?}");
+}

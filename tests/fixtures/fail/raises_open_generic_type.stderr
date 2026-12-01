@@ -1,0 +1,8 @@
+error: `Problem[T]` can't be raised
+  --> tests/fixtures/fail/raises_open_generic_type.ouro:4:30
+   |
+ 4 | def f[T](x: T) -> int raises Problem[T]:
+   |                              ^^^^^^^^^^
+   |
+   = note: the type arguments of an error type must be concrete types, as in `Problem[int]`
+

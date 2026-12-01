@@ -1,8 +1,8 @@
 record Problem[T]:
     value: T
 
-def f() -> int raises Problem[int]:
+def f[T](x: T) -> int raises Problem[T]:
     return 1
 
 def main() -> None:
-    print("ok")
+    print(f(1))

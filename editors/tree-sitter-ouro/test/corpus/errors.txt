@@ -100,3 +100,50 @@ def f(s: str) -> int:
           body: (block
             (return_statement
               value: (integer))))))))
+
+================================================================================
+Except with type arguments on the pattern head
+================================================================================
+
+def f() -> None:
+    try:
+        g()
+    except Problem[int](value=v):
+        pass
+    except Problem[str] as p:
+        pass
+
+--------------------------------------------------------------------------------
+
+(module
+  (function_definition
+    name: (identifier)
+    parameters: (parameters)
+    return_type: (none)
+    body: (block
+      (try_statement
+        body: (block
+          (expression_statement
+            (call
+              function: (identifier)
+              arguments: (argument_list))))
+        handler: (except_arm
+          pattern: (constructor_pattern
+            name: (identifier)
+            type_arguments: (type_arguments
+              (type_identifier))
+            arguments: (pattern_arguments
+              (keyword_pattern
+                name: (identifier)
+                pattern: (identifier))))
+          body: (block
+            (pass_statement)))
+        handler: (except_arm
+          pattern: (as_pattern
+            (constructor_pattern
+              name: (identifier)
+              type_arguments: (type_arguments
+                (type_identifier)))
+            alias: (identifier))
+          body: (block
+            (pass_statement)))))))

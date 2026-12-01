@@ -476,10 +476,20 @@ module.exports = grammar({
 
     negative_pattern: $ => seq('-', choice($.integer, $.float)),
 
-    /** `Circle(r)`, `Move(dx=dx, dy=0)`, `Empty()`. */
-    constructor_pattern: $ => seq(
-      field('name', $.identifier),
-      field('arguments', $.pattern_arguments),
+    /**
+     * `Circle(r)`, `Move(dx=dx, dy=0)`, `Empty()`; in `except`, the head may
+     * carry type arguments: `Problem[int]`, `Problem[int](value=v)`.
+     */
+    constructor_pattern: $ => choice(
+      seq(
+        field('name', $.identifier),
+        optional(field('type_arguments', $.type_arguments)),
+        field('arguments', $.pattern_arguments),
+      ),
+      seq(
+        field('name', $.identifier),
+        field('type_arguments', $.type_arguments),
+      ),
     ),
 
     pattern_arguments: $ => seq(

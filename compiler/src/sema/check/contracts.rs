@@ -220,7 +220,7 @@ impl Checker<'_> {
         let mut params: Vec<ParamSig> = Vec::new();
         let ret;
         let mut tparams = Vec::new();
-        let raises_out: (Vec<DefId>, Vec<Span>, Option<Span>, bool);
+        let raises_out: (Vec<Type>, Vec<Span>, Option<Span>, bool);
         if in_contract {
             tparams = self.typed.types[owner.0 as usize].params.clone();
             let mark = self.tparams.len();
@@ -376,10 +376,10 @@ impl Checker<'_> {
             }
             ret = want_ret;
             raises_out = if decl.ret.is_none() {
-                (hsig.raises.clone(), Vec::new(), None, true)
+                (subst_raises(&hsig.raises, &map), Vec::new(), None, true)
             } else {
                 let (r, sp, whole) = self.hook_raises(decl, quiet);
-                self.check_hook_raises(&cty, decl, hook_func, &r, &sp);
+                self.check_hook_raises(&cty, decl, hook_func, &map, &r, &sp);
                 (r, sp, whole, false)
             };
         }
@@ -692,6 +692,7 @@ impl Checker<'_> {
             })
             .collect();
         self.typed.calls.insert(call.span, CallKind::Hook);
+        self.hook_maps.insert(call.span, map.clone());
         let decl = self.typed.res.func_decl(self.module, hook.func);
         let b = self.short(base, "rule");
         let fname = format!("{b}.{n}");

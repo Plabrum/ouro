@@ -127,11 +127,8 @@ pub fn raising_callees(a: &Analysis, file: FileId) -> Vec<Span> {
 }
 
 /// `A | B`: the names of error types.
-fn error_names(a: &Analysis, raises: &[DefId]) -> String {
-    let names: Vec<&str> = raises
-        .iter()
-        .map(|t| a.typed.types[t.0 as usize].name.as_str())
-        .collect();
+fn error_names(_a: &Analysis, raises: &[Type]) -> String {
+    let names: Vec<String> = raises.iter().map(|t| t.to_string()).collect();
     names.join(" | ")
 }
 
@@ -511,7 +508,7 @@ fn binding(name: &str, ty: &Type) -> Option<String> {
 /// (`def first[T: Eq](xs: list[T]) -> T`), and the instantiated signature at
 /// a call that was instantiated (`def first(xs: list[int]) -> int`).
 /// ` raises A | B`, or nothing.
-fn raises_text(a: &Analysis, raises: &[DefId]) -> String {
+fn raises_text(a: &Analysis, raises: &[Type]) -> String {
     if raises.is_empty() {
         return String::new();
     }
@@ -674,6 +671,7 @@ fn pattern(p: &Pattern, out: &mut Vec<KwArg>) {
         PatternKind::Ctor {
             name,
             args: Some(args),
+            ..
         } => {
             for a in args {
                 if let Some(n) = &a.name {

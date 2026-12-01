@@ -30,7 +30,7 @@ use crate::sema::flow;
 use crate::sema::resolve::{
     did_you_mean, Builtin, FuncId, Item, LocalId, LocalKind, Res, Resolution,
 };
-use crate::sema::types::{is_subtype, join, optional, DefId, Type, TypeParamId};
+use crate::sema::types::{is_subtype, join, optional, subst_raises, DefId, Type, TypeParamId};
 use crate::sema::Srcs;
 use crate::span::Span;
 use crate::syntax::ast::*;
@@ -52,7 +52,7 @@ pub struct FuncSig {
     pub tparams: Vec<TypeParamInfo>,
     /// The error types the function can raise (`raises A | B`), with the
     /// span of each type in the clause and of the whole clause.
-    pub raises: Vec<DefId>,
+    pub raises: Vec<Type>,
     pub raises_spans: Vec<Span>,
     pub raises_span: Option<Span>,
     /// A posting hook that left its signature out: the contract's set.
@@ -308,14 +308,20 @@ pub struct Typed {
     /// The bindings of the `except` clauses: the type of the success value.
     pub excepts: HashMap<Span, ExceptKind>,
     /// Every error type used in a `raises` clause or a `raise`, sorted.
-    pub error_types: Vec<DefId>,
+    pub error_types: Vec<Type>,
     /// Calls that can raise: the call's span to the callee's error types.
-    pub raising_calls: HashMap<Span, Vec<DefId>>,
+    pub raising_calls: HashMap<Span, Vec<Type>>,
     /// The same calls keyed by the span of the callee's name (`f` in
     /// `f(x)`, `m` in `x.m(y)`), for the editor.
-    pub raising_callees: HashMap<Span, Vec<DefId>>,
+    pub raising_callees: HashMap<Span, Vec<Type>>,
+    /// Calls whose callee can fail in general but whose error set is empty
+    /// here (an error type argument is `None`): they can't raise.
+    pub silent_calls: HashSet<Span>,
+    /// Type parameters that stand for an error type: members of a `raises`
+    /// clause, or at an error position of a type used in a signature.
+    pub error_params: HashSet<TypeParamId>,
     /// Each `raise value` statement's span to the error type.
-    pub raises_at: HashMap<Span, DefId>,
+    pub raises_at: HashMap<Span, Type>,
     /// Each `try` statement, keyed by the statement's span.
     pub tries: HashMap<Span, TryInfo>,
 }
@@ -324,11 +330,11 @@ pub struct Typed {
 #[derive(Clone, Debug, Default)]
 pub struct TryInfo {
     /// The error types that can reach the `except` clauses.
-    pub types: Vec<DefId>,
+    pub types: Vec<Type>,
     /// Per arm: the (type, pattern) alternatives it can still catch.
-    pub arms: Vec<Vec<(DefId, TPat)>>,
+    pub arms: Vec<Vec<(Type, TPat)>>,
     /// Types the clauses handle completely (nothing passes up).
-    pub covered: Vec<DefId>,
+    pub covered: Vec<Type>,
 }
 
 /// What an `except` clause unwraps.
@@ -338,7 +344,7 @@ pub enum ExceptKind {
     Optional,
     /// A call that can raise: the block handles every error of the whole
     /// right-hand side.
-    Raised { types: Vec<DefId> },
+    Raised { types: Vec<Type> },
 }
 
 impl Typed {
@@ -457,10 +463,15 @@ pub fn check<'a>(
         handlers: Vec::new(),
         pat_broken: false,
         error_set: Default::default(),
+        errors_ready: false,
+        pending_error_args: Vec::new(),
+        error_args_seen: HashSet::new(),
+        hook_maps: HashMap::new(),
     };
     c.types();
     c.signatures();
     c.contracts();
+    c.error_params();
     for i in 0..c.typed.res.func_locs.len() {
         let f = FuncId(i as u32);
         let decl = c.typed.res.func_decl(module, f);
@@ -468,7 +479,9 @@ pub fn check<'a>(
     }
     c.member_value_cycles(module);
     c.nested_optionals();
-    c.typed.error_types = c.error_set.iter().copied().collect();
+    let mut error_types: Vec<Type> = c.error_set.iter().cloned().collect();
+    error_types.sort_by_key(|t| (t.def_id(), t.to_string()));
+    c.typed.error_types = error_types;
     (c.typed, c.diags)
 }
 
@@ -704,10 +717,10 @@ struct FuncCtx {
     name_span: Span,
     ret: Type,
     ret_span: Option<Span>,
-    raises: Vec<DefId>,
+    raises: Vec<Type>,
     raises_spans: Vec<Span>,
     /// Declared error types something in the body can raise.
-    used: HashSet<DefId>,
+    used: HashSet<Type>,
     is_main: bool,
     /// The `raises` clause is fixed elsewhere (contract hook, inherited).
     exempt: bool,
@@ -767,10 +780,19 @@ struct Checker<'a> {
     frames: Vec<Vec<errors::Raised>>,
     /// The error types the enclosing handler blocks are handling (for a
     /// bare `raise`); `None` for a handler of a `None`.
-    handlers: Vec<Option<Vec<DefId>>>,
+    handlers: Vec<Option<Vec<Type>>>,
     /// A pattern in an `except` arm was a syntax error.
     pat_broken: bool,
-    error_set: std::collections::BTreeSet<DefId>,
+    error_set: HashSet<Type>,
+    /// Whether `error_params` is final, so error arguments can be checked
+    /// as types are lowered.
+    errors_ready: bool,
+    /// Type arguments at (maybe) error positions seen before then.
+    pending_error_args: Vec<(DefId, Vec<Type>, Vec<Span>)>,
+    /// Spans of type arguments already checked.
+    error_args_seen: HashSet<Span>,
+    /// The substitution of the contract a hook call went through, by call.
+    hook_maps: HashMap<Span, Vec<(TypeParamId, Type)>>,
 }
 
 const NO_TRUTHINESS: &str =
@@ -1706,6 +1728,10 @@ impl Checker<'_> {
                         if targs.iter().any(Type::is_error) {
                             return Type::Error;
                         }
+                        if !quiet {
+                            let spans: Vec<Span> = args.iter().map(|a| a.span).collect();
+                            self.error_args(id, &targs, &spans);
+                        }
                         match self.named_type(id) {
                             Type::Named(i, n, _) => Type::Named(i, n, targs),
                             other => other,
@@ -2023,31 +2049,22 @@ impl Checker<'_> {
         self.frames.push(Vec::new());
         let vt = self.synth(value);
         let raised = self.frames.pop().unwrap_or_default();
-        let mut raised_types: Vec<DefId> = Vec::new();
+        let mut raised_types: Vec<Type> = Vec::new();
         for r in &raised {
             if !raised_types.contains(&r.ty) {
-                raised_types.push(r.ty);
+                raised_types.push(r.ty.clone());
             }
         }
         let (ok, err) = match &vt {
             _ if !raised_types.is_empty() => {
                 // Every error of the whole right-hand side is handled here.
-                let named = |c: &Self, t: DefId| {
-                    Type::Named(
-                        t,
-                        c.typed.types[t.0 as usize].name.as_str().into(),
-                        Vec::new(),
-                    )
-                };
                 let mut err = Type::Error;
                 if let Some(b) = ex.binding.as_ref().filter(|b| b.name != "_") {
                     if raised_types.len() == 1 {
-                        err = named(self, raised_types[0]);
+                        err = raised_types[0].clone();
                     } else {
-                        let names: Vec<String> = raised_types
-                            .iter()
-                            .map(|t| format!("`{}`", self.typed.types[t.0 as usize].name))
-                            .collect();
+                        let names: Vec<String> =
+                            raised_types.iter().map(|t| format!("`{t}`")).collect();
                         let list = match names.split_last() {
                             Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
                             None => String::new(),
@@ -3764,6 +3781,7 @@ impl Checker<'_> {
                                         .with_note("use a type that isn't optional for the parameter, or put the optional in the function's own result"),
                                     );
                                 }
+                                self.inferred_error_args(&decl.name.name, &sig, &targs, call, args);
                                 self.typed.instances.insert(call.span, targs);
                                 sig.ret.subst(&map)
                             }
@@ -4646,7 +4664,16 @@ impl Checker<'_> {
                     tp
                 }
             }
-            PatternKind::Ctor { name, args } => {
+            PatternKind::Ctor { name, targs, args } => {
+                if let Some(ts) = targs {
+                    self.err(
+                        Diagnostic::error(
+                            ts[0].span.to(ts[ts.len() - 1].span),
+                            "type arguments are written only in an `except` pattern",
+                        )
+                        .with_note("in a `match`, the subject's type already fixes them"),
+                    );
+                }
                 let inner = ty.without_none().clone();
                 let tp = self.ctor_pattern(p, name, args.as_deref(), &inner);
                 if ty.is_optional() && !matches!(tp.kind, TPatKind::Wild) {
@@ -7423,8 +7450,12 @@ def multi(n: int) -> int raises Bad | Oops:
             ["`str` can't be raised"]
         );
         assert_eq!(
-            diags("record P[T]:\n    v: T\ndef f() -> int raises P[int]:\n    return 1\n"),
-            ["`P[int]` can't be raised"]
+            diags("record P[T]:\n    v: T\ndef f[T](x: T) -> int raises P[T]:\n    return 1\n"),
+            ["`P[T]` can't be raised"]
+        );
+        assert_eq!(
+            errs("record P[T]:\n    v: T\ndef f() -> int raises P[int] | P[int]:\n    raise P(v=1)\n"),
+            ["`P[int]` is listed twice in `raises`"]
         );
         assert_eq!(
             diags(
@@ -7518,6 +7549,56 @@ def multi(n: int) -> int raises Bad | Oops:
             errs("def g(x: int | None) -> int raises Oops:\n    v = x except:\n        raise\n    return v\n"),
             ["a bare `raise` only works inside an `except` block"]
         );
+    }
+
+    const RULES: &str = "record Bad:\n    what: str\n\nrecord Fail:\n    why: str\n\ncontract Rule[S, E]:\n    def check(s: S) -> bool raises E | Bad\n\nmodule Strict implements Rule[int, Fail]:\n    def check(s: int) -> bool raises Fail | Bad:\n        if s > 0:\n            raise Fail(why=\"x\")\n        raise Bad(what=\"x\")\n\nmodule Calm implements Rule[int, None]:\n    def check(s: int) -> bool raises Bad:\n        raise Bad(what=\"x\")\n\nmodule Same implements Rule[int, Bad]:\n    def check(s: int) -> bool raises Bad:\n        raise Bad(what=\"x\")\n\ndef run[S, E](r: Rule[S, E], x: S) -> bool raises E | Bad:\n    return r.check(x)\n\n";
+
+    fn typed_of(src: &str) -> Typed {
+        let out = parse(FileId(0), src);
+        let syntax: Vec<Span> = out.diagnostics.iter().map(|d| d.span).collect();
+        crate::sema::analyze(&out.module, src, &syntax).0
+    }
+
+    fn raised(src: &str, needle: &str) -> Option<Vec<String>> {
+        let at = src.find(needle).unwrap();
+        let t = typed_of(src);
+        t.raising_calls
+            .iter()
+            .find(|(sp, _)| sp.start == at)
+            .map(|(_, v)| v.iter().map(|x| x.to_string()).collect())
+    }
+
+    #[test]
+    fn error_parameter_sets_substitute_and_dedupe() {
+        // `E | Bad` at `E := Fail` has both; at `E := Bad` it has one.
+        let src = format!("{RULES}def a(x: int) -> bool raises Fail | Bad:\n    return run(Strict, x)\n\ndef b(x: int) -> bool raises Bad:\n    return run(Same, x)\n");
+        ok(&src);
+        assert_eq!(raised(&src, "run(Strict, x)").unwrap(), ["Fail", "Bad"]);
+        assert_eq!(raised(&src, "run(Same, x)").unwrap(), ["Bad"]);
+        // `E := None` leaves `Bad` and records no silent call here.
+        let src = format!("{RULES}def c(x: int) -> bool raises Bad:\n    return run(Calm, x)\n");
+        ok(&src);
+        assert_eq!(raised(&src, "run(Calm, x)").unwrap(), ["Bad"]);
+    }
+
+    #[test]
+    fn error_parameter_none_makes_a_silent_call() {
+        let src = "record Fail:\n    why: str\n\ncontract Rule[S, E]:\n    def check(s: S) -> bool raises E\n\nmodule Calm implements Rule[int, None]:\n    def check(s: int) -> bool:\n        return True\n\ndef run[S, E](r: Rule[S, E], x: S) -> bool raises E:\n    return r.check(x)\n\ndef main() -> None:\n    print(run(Calm, 1))\n";
+        ok(src);
+        let at = src.find("run(Calm, 1)").unwrap();
+        let t = typed_of(src);
+        assert!(t.silent_calls.iter().any(|sp| sp.start == at));
+        assert!(!t.raising_calls.keys().any(|sp| sp.start == at));
+    }
+
+    #[test]
+    fn generic_error_type_listed_twice() {
+        assert_eq!(
+            errs("record P[T]:\n    v: T\ndef f() -> int raises P[int] | P[int]:\n    raise P(v=1)\n"),
+            ["`P[int]` is listed twice in `raises`"]
+        );
+        // Different instantiations are different types.
+        errs_ok("record P[T]:\n    v: T\ndef f(b: bool) -> int raises P[int] | P[str]:\n    if b:\n        raise P(v=1)\n    raise P(v=\"x\")\n");
     }
 
     #[test]

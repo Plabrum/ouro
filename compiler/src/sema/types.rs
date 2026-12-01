@@ -62,6 +62,20 @@ pub enum Type {
     Error,
 }
 
+/// The error set `raises` gives after substituting `map`: `None` (raises
+/// nothing) drops out and duplicates collapse.
+pub fn subst_raises(raises: &[Type], map: &[(TypeParamId, Type)]) -> Vec<Type> {
+    let mut out: Vec<Type> = Vec::new();
+    for t in raises {
+        let s = t.subst(map);
+        if matches!(s, Type::None | Type::Error) || out.contains(&s) {
+            continue;
+        }
+        out.push(s);
+    }
+    out
+}
+
 /// `t | None`, flattened: `optional(T | None)` is `T | None` and
 /// `optional(None)` is `None`.
 pub fn optional(t: Type) -> Type {
@@ -74,6 +88,25 @@ pub fn optional(t: Type) -> Type {
 impl Type {
     pub fn is_error(&self) -> bool {
         matches!(self, Type::Error)
+    }
+
+    /// Whether the type mentions no generic parameter.
+    pub fn is_closed(&self) -> bool {
+        match self {
+            Type::Param(..) => false,
+            Type::Optional(t) | Type::List(t) => t.is_closed(),
+            Type::Tuple(ts) => ts.iter().all(Type::is_closed),
+            Type::Named(_, _, args) => args.iter().all(Type::is_closed),
+            _ => true,
+        }
+    }
+
+    /// The declaration of a named type.
+    pub fn def_id(&self) -> Option<DefId> {
+        match self {
+            Type::Named(id, _, _) => Some(*id),
+            _ => None,
+        }
     }
 
     pub fn is_optional(&self) -> bool {

@@ -371,11 +371,18 @@ Ouro has Python's `raise`, `try` and `except`, over typed errors. The guiding
 rule: push the complexity into the compiler, not the user. `Result`, `Ok`,
 `Err` and `?` don't exist.
 
-- **Error types.** An error is a value of a user-declared, non-generic `record`
-  or `enum`. Not `str`, `int`, an optional, a tuple, a list, a newtype, a
-  contract or a generic type (`Problem[int]`: "error types can't take type
-  parameters yet"). A type alias that names an allowed type is fine. Errors
-  are otherwise ordinary data.
+- **Error types.** An error is a value of a user-declared `record` or `enum`.
+  Not `str`, `int`, an optional, a tuple, a list, a newtype or a contract. A
+  type alias that names an allowed type is fine. Errors are otherwise
+  ordinary data. (OURO-4) A generic `record` or `enum` is an error type when
+  its type arguments are concrete: `Problem[int]` and `Problem[str]` are
+  different error types, so `raises Problem[int] | Problem[str]` lists two.
+  `except Problem[int](value=v):` and `except Problem[int] as p:` name the
+  instantiation (type arguments are written only in `except`; a `match`
+  subject already fixes them); a bare `except Problem:` catches every
+  instantiation that reaches the `try`, and with a sub-pattern or `as` it
+  needs exactly one. `Problem[T]` inside generic code is rejected ("the type
+  arguments of an error type must be concrete types") until OURO-5.
 - **`raises`.** `def f(...) -> T raises E1 | E2:` follows the return type and is
   a set of nominal types. A `def` without `raises` can't fail. Allowed on
   functions, methods and hooks; not on a `property` (use a method) and not on
@@ -386,8 +393,28 @@ rule: push the complexity into the compiler, not the user. `Result`, `Ok`,
   function values yet, and when they arrive their types will carry `raises`.
 - **Contracts.** An implementation hook may raise a subset of its contract
   hook's `raises`. A call through a contract value uses the contract's set; a
-  direct `X.hook(...)` call uses the implementation's own. Later (OURO-4):
-  contract hooks with their own error type, and generic error types.
+  direct `X.hook(...)` call uses the implementation's own.
+- **Error type parameters (OURO-4).** A type parameter in a `raises` clause
+  (`def f[E](e: E) -> None raises E`, `contract Rule[S, E]` with
+  `def check(s: S) -> bool raises E`) stands for an error type; so does a
+  parameter passed where a type uses its own as one (`Rule[S, E]`), to a
+  fixpoint, so there is no `E: Error` bound to write. It is bound by an
+  ordinary type argument: `implements Rule[Order, OrderError]`,
+  `list[Rule[Order, OrderError]]`, or inferred at a call. The argument is an
+  error type, `None` (raises nothing: it drops out of every set it is in), or
+  an error parameter of the enclosing declaration; one type, not a union (wrap
+  several in an enum of your own). Mixing is fine (`raises E | BadInput`), and
+  sets are deduplicated after substitution. A call's set is the callee's
+  declared set with the arguments substituted, so a call with `E := None`
+  needs no `try` and isn't highlighted. In generic code `E` is an opaque error
+  type: it can be propagated, caught (`_`, a name, `except E:`, `except E as
+  e:`; each fully covers it), stored, passed on and raised (`raise e`), not
+  constructed, matched or printed. When a `try` has clauses for both concrete
+  types and error parameters, a value goes to the clauses for its concrete
+  type first, then to those for parameters in source order, then passes up.
+  An implementation hook's set must be a subset of the contract hook's after
+  substituting its `implements` arguments. Open instantiations such as
+  `RuleFailed[E]` inside generic code are deferred (OURO-5).
 - **`raise`.** `raise e` is a statement that leaves the function. A bare
   `raise` inside an `except` block raises the error being handled again.
   `raise ... from` is rejected: put the cause in a field of the error. Success
@@ -422,8 +449,13 @@ rule: push the complexity into the compiler, not the user. `Result`, `Ok`,
   failing call or `raise` that would escape it. Runtime traps (overflow,
   division by zero, stack, memory) are unchanged and exit with status 101.
 - **Lowering.** Early returns, no unwinding. One crate-level enum has a
-  variant per error type; a function that can raise returns
-  `Result<T, __Raised>`, so subset relations need no conversions. Failing
+  variant per (closed) error type; a function that can raise returns
+  `Result<T, __Raised>`, so subset relations need no conversions. Which
+  functions and hook fields return a `Result` is decided by the *declared*
+  set (even just `{E}`), not by an instance; a call whose substituted set is
+  empty is lowered to unwrap the `Ok`. A small `__Error` trait, implemented
+  for every error type and for `()` (`None`), lets generic code raise and
+  catch a value of an error parameter. Failing
   calls become a `match` that returns or breaks out of the enclosing labeled
   block (a `try` body or a one-line `except`); comprehensions that contain a
   failing call are lowered as loops. A self call inside a `try` body of a
@@ -444,6 +476,13 @@ rule: push the complexity into the compiler, not the user. `Result`, `Ok`,
   hooks explicitly through `Self`, as in `Self.lookup_key(source)`.
 - Engine-owned behavior is an ordinary function outside the contract, so no
   implementation can override it.
+- A contract gives its hooks their own error type with a type parameter:
+  `contract Rule[S, E]` with `def check(s: S) -> bool raises E`. Each
+  implementation binds it explicitly, `module Positive implements
+  Rule[Order, OrderError]`, or `Rule[Order, None]` for one that raises
+  nothing. It is a parameter and not an associated type because contracts are
+  values (a catalog is `list[Rule[Order, OrderError]]`), so the error type has
+  to be part of the value's type. See "Errors".
 - `module X implements Contract[T]:` declares a named, stateless
   implementation. It supplies constants as `id = "..."`, and its hooks can be
   called directly, as in `X.entries(invoice)`.
