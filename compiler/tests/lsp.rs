@@ -257,6 +257,10 @@ fn initialize_diagnostics_formatting_shutdown() {
     assert_eq!(caps["documentFormattingProvider"], true);
     assert_eq!(caps["hoverProvider"], true);
     assert_eq!(caps["definitionProvider"], true);
+    assert_eq!(
+        caps["semanticTokensProvider"]["legend"]["tokenModifiers"],
+        json!(["raises"])
+    );
     assert_eq!(init["result"]["serverInfo"]["name"], "ouro");
 
     let uri = "file:///tmp/example.ouro";
@@ -1337,7 +1341,7 @@ fn parse_definition_and_hover_across_modules() {
     assert_def(d, "syntax.ouro", &syntax, "def show", 4);
     assert_eq!(
         hover_at(&mut c, &uri, &main, "evaluate(expr", 0),
-        "```ouro\ndef evaluate(expr: Expr, env: Env) -> int raises Failure\n```"
+        "```ouro\ndef evaluate(expr: Expr, env: Env) -> int raises Failure\n```\n\ncan raise Failure"
     );
     // Imported types: an annotation and a variant of an imported enum.
     let d = def_at(&mut c, &uri, &main, "Env,", 0);
@@ -1582,4 +1586,71 @@ fn math_module_hover_and_definition() {
         let r = c.request("textDocument/definition", at(uri, line, character));
         assert!(r.get("error").is_none(), "{r}");
     }
+}
+
+/// Calls that can raise: a semantic token on the callee name and a hover
+/// that says what can be raised.
+#[test]
+fn raising_calls_are_tokens_and_hover_says_what_they_raise() {
+    let src = "\
+record ParseError:
+    message: str
+
+record Other:
+    message: str
+
+def parse(n: int) -> int raises ParseError:
+    if n < 0:
+        raise ParseError(message=\"negative\")
+    return n
+
+record Box:
+    n: int
+
+    def get(self) -> int raises Other:
+        raise Other(message=\"x\")
+
+def safe(n: int) -> int:
+    return n
+
+def run() -> None raises ParseError | Other:
+    b = Box(n=1)
+    print(safe(1) + parse(2) + b.get())
+";
+    let mut c = Client::start();
+    c.initialize();
+    let uri = "file:///tmp/raising.ouro";
+    c.open(uri, src);
+    assert_eq!(c.diagnostics(uri), Vec::<Value>::new());
+    let r = c.request(
+        "textDocument/semanticTokens/full",
+        json!({ "textDocument": { "uri": uri } }),
+    );
+    // `parse` and `get` on line 24, as (line delta, start delta, length).
+    let line = src.lines().position(|l| l.contains("print(safe")).unwrap();
+    let l = src.lines().nth(line).unwrap();
+    let parse_col = l.find("parse").unwrap();
+    let get_col = l.find("get").unwrap();
+    assert_eq!(
+        r["result"]["data"],
+        json!([line, parse_col, 5, 0, 1, 0, get_col - parse_col, 3, 0, 1,])
+    );
+    let hover = hover_text(&mut c, uri, line as u64, parse_col as u64 + 1);
+    assert_eq!(
+        hover,
+        "```ouro\ndef parse(n: int) -> int raises ParseError\n```\n\ncan raise ParseError"
+    );
+    let hover = hover_text(&mut c, uri, line as u64, get_col as u64);
+    assert!(
+        hover.as_str().unwrap().ends_with("\n\ncan raise Other"),
+        "{hover}"
+    );
+    // A call that cannot raise, and a declaration, have neither.
+    let safe_col = l.find("safe").unwrap();
+    assert!(!hover_text(&mut c, uri, line as u64, safe_col as u64)
+        .to_string()
+        .contains("can raise"));
+    assert!(!hover_text(&mut c, uri, 6, 5)
+        .to_string()
+        .contains("can raise"));
 }

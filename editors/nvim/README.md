@@ -6,7 +6,9 @@ This sets up `.ouro` files in Neovim 0.12+ with:
   `editors/tree-sitter-ouro`;
 - the `ouro lsp` language server: live diagnostics and warnings (the same
   messages as `ouro check`), hover (`K` shows a name's type),
-  go-to-definition (`CTRL-]` jumps to where a name is bound), and
+  go-to-definition (`CTRL-]` jumps to where a name is bound), highlighting
+  of calls that can raise (the `@lsp.mod.raises.ouro` group, linked to
+  `Special`; hover on one says `can raise A | B`), and
   formatting, with format on save (the same output as `ouro fmt`). It
   needs an `ouro` binary on your `PATH` (step 3).
 

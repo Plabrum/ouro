@@ -220,6 +220,16 @@ impl Checked {
         }
     }
 
+    /// The LSP `SemanticTokens` of the document `uri`: its calls that can
+    /// raise.
+    pub fn semantic_tokens(&self, uri: &str) -> Value {
+        let Some(file) = self.file_of(uri) else {
+            return Value::Null;
+        };
+        let spans = super::nav::raising_callees(&self.analysis, file);
+        super::analysis::encode_tokens(self.map.text(file), &spans)
+    }
+
     /// The LSP `Location` of the declaration of the name at `position`.
     pub fn definition(&self, uri: &str, position: &Value) -> Value {
         let Some((_, found)) = self.find(uri, position) else {

@@ -229,6 +229,11 @@ impl Checker<'_> {
         }
         let raises = sig.raises.clone();
         self.typed.raising_calls.insert(call.span, raises.clone());
+        let name_span = match &func.kind {
+            ExprKind::Field { name, .. } => name.span,
+            _ => func.span,
+        };
+        self.typed.raising_callees.insert(name_span, raises.clone());
         let text = self.snippet(func.span).to_string();
         let items = raises
             .into_iter()

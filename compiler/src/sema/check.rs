@@ -311,6 +311,9 @@ pub struct Typed {
     pub error_types: Vec<DefId>,
     /// Calls that can raise: the call's span to the callee's error types.
     pub raising_calls: HashMap<Span, Vec<DefId>>,
+    /// The same calls keyed by the span of the callee's name (`f` in
+    /// `f(x)`, `m` in `x.m(y)`), for the editor.
+    pub raising_callees: HashMap<Span, Vec<DefId>>,
     /// Each `raise value` statement's span to the error type.
     pub raises_at: HashMap<Span, DefId>,
     /// Each `try` statement, keyed by the statement's span.

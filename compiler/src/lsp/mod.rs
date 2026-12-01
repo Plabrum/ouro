@@ -9,6 +9,10 @@
 //! `textDocument/definition` finds where it is bound (see [`nav`]); both
 //! work on files with errors.
 //!
+//! `textDocument/semanticTokens/full` marks the callee name of every call
+//! that can raise with the `raises` modifier on a `function` token, since
+//! such a call has no marker in the source.
+//!
 //! Positions are LSP positions: 0-based lines and UTF-16 code units.
 //!
 //! The server never stops on bad input: malformed messages get JSON-RPC
@@ -26,7 +30,9 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use serde_json::{json, Value};
 
-pub use analysis::{analyze, definition, format, hover, to_lsp_diagnostics, LineIndex};
+pub use analysis::{
+    analyze, definition, format, hover, semantic_tokens, to_lsp_diagnostics, LineIndex,
+};
 use rpc::Message;
 
 /// Run the server on stdin/stdout until `exit`. Returns the process exit
@@ -152,6 +158,13 @@ impl Server {
                         "documentFormattingProvider": true,
                         "hoverProvider": true,
                         "definitionProvider": true,
+                        "semanticTokensProvider": {
+                            "legend": {
+                                "tokenTypes": analysis::TOKEN_TYPES,
+                                "tokenModifiers": analysis::TOKEN_MODIFIERS,
+                            },
+                            "full": true,
+                        },
                     },
                     "serverInfo": { "name": "ouro", "version": env!("CARGO_PKG_VERSION") },
                 }),
@@ -178,6 +191,26 @@ impl Server {
                 match guarded("formatting", || format(text)) {
                     Some(edits) => response(id, edits),
                     None => error(id, INTERNAL_ERROR, "the formatter failed"),
+                }
+            }
+            "textDocument/semanticTokens/full" => {
+                let Some(uri) = uri_of(&params) else {
+                    return error(id, INVALID_PARAMS, "missing textDocument.uri");
+                };
+                let Some(text) = self.docs.get(uri) else {
+                    return response(id, Value::Null);
+                };
+                let result = guarded("semantic tokens", || {
+                    let checked =
+                        crate::stack::with_large_stack(|| project::check(&self.docs, uri));
+                    match checked {
+                        Some(c) => crate::stack::with_large_stack(|| c.semantic_tokens(uri)),
+                        None => semantic_tokens(text),
+                    }
+                });
+                match result {
+                    Some(v) => response(id, v),
+                    None => error(id, INTERNAL_ERROR, "the language server failed"),
                 }
             }
             "textDocument/hover" | "textDocument/definition" => {

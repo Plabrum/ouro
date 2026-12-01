@@ -96,6 +96,44 @@ pub fn definition(uri: &str, text: &str, position: &Value) -> Value {
     }
 }
 
+/// The LSP `SemanticTokens` of `text`: every call whose callee can raise,
+/// as a `function` token with the `raises` modifier (see [`TOKEN_TYPES`]).
+pub fn semantic_tokens(text: &str) -> Value {
+    let mut map = SourceMap::new();
+    let file = map.add("", text);
+    let spans = crate::stack::with_large_stack(|| {
+        super::nav::raising_callees(&crate::analyze(&map, file), file)
+    });
+    encode_tokens(text, &spans)
+}
+
+/// The token types the server declares: index 0 is what raising calls use.
+pub const TOKEN_TYPES: [&str; 1] = ["function"];
+/// The token modifiers the server declares: bit 0 marks a call that can raise.
+pub const TOKEN_MODIFIERS: [&str; 1] = ["raises"];
+
+/// Encode single-line `spans` (sorted, in `text`) as LSP semantic tokens.
+pub fn encode_tokens(text: &str, spans: &[Span]) -> Value {
+    let index = LineIndex::new(text);
+    let mut data: Vec<usize> = Vec::new();
+    let (mut prev_line, mut prev_col) = (0, 0);
+    for span in spans {
+        let (line, col) = index.line_col(span.start);
+        let (end_line, end_col) = index.line_col(span.end);
+        if end_line != line || end_col <= col {
+            continue;
+        }
+        let delta_col = if line == prev_line {
+            col - prev_col
+        } else {
+            col
+        };
+        data.extend([line - prev_line, delta_col, end_col - col, 0, 1]);
+        (prev_line, prev_col) = (line, col);
+    }
+    json!({ "data": data })
+}
+
 /// Analyze `file` and find the name at `pos`. Both recurse over the tree,
 /// so both run on the compiler's large stack.
 fn find(map: &SourceMap, file: crate::span::FileId, pos: usize) -> Option<super::nav::Found> {

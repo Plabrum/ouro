@@ -75,13 +75,16 @@ size; start with `examples/collatz` and `examples/primes`.
 ### Editor setup
 
 Neovim (0.12 or later) gets highlighting, indentation, folding, live
-diagnostics, hover (`K` shows a name's type), go-to-definition (`CTRL-]`) and
+diagnostics, hover (`K` shows a name's type), go-to-definition (`CTRL-]`),
+highlighting of calls that can raise (hover on one says `can raise A | B`) and
 format on save. The setup is three steps: build the tree-sitter parser with
 `make -C editors/tree-sitter-ouro`, add `editors/nvim` to your runtime path
 and call `require('ouro').setup()`, and have `ouro` on your `PATH` for the
 language server. The exact lines are in `editors/nvim/README.md`.
 
-Any editor that speaks the language server protocol can run `ouro lsp`.
+Any editor that speaks the language server protocol can run `ouro lsp`. It
+reports calls that can raise as semantic tokens (type `function`, modifier
+`raises`), since such calls have no marker in the source.
 
 ## 2. Ouro for Python programmers
 

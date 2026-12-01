@@ -104,7 +104,35 @@ pub fn at(a: &Analysis, file: FileId, pos: usize) -> Option<Found> {
         .find(|s| s.start <= pos && pos < s.end)
         .or_else(|| names.iter().find(|s| s.end == pos && !s.is_empty()))
         .copied()?;
-    Some(describe(a, span, &kwargs))
+    let mut found = describe(a, span, &kwargs);
+    // A call that can raise says so under the signature.
+    if let (Some(h), Some(raises)) = (&mut found.hover, a.typed.raising_callees.get(&span)) {
+        h.push_str(&format!("\n\ncan raise {}", error_names(a, raises)));
+    }
+    Some(found)
+}
+
+/// The spans of the callee names of the calls in `file` that can raise,
+/// in source order: what the editor highlights.
+pub fn raising_callees(a: &Analysis, file: FileId) -> Vec<Span> {
+    let mut spans: Vec<Span> = a
+        .typed
+        .raising_callees
+        .keys()
+        .filter(|s| s.file == file && !s.is_empty())
+        .copied()
+        .collect();
+    spans.sort_by_key(|s| (s.start, s.end));
+    spans
+}
+
+/// `A | B`: the names of error types.
+fn error_names(a: &Analysis, raises: &[DefId]) -> String {
+    let names: Vec<&str> = raises
+        .iter()
+        .map(|t| a.typed.types[t.0 as usize].name.as_str())
+        .collect();
+    names.join(" | ")
 }
 
 /// What an import line names.
@@ -487,11 +515,7 @@ fn raises_text(a: &Analysis, raises: &[DefId]) -> String {
     if raises.is_empty() {
         return String::new();
     }
-    let names: Vec<&str> = raises
-        .iter()
-        .map(|t| a.typed.types[t.0 as usize].name.as_str())
-        .collect();
-    format!(" raises {}", names.join(" | "))
+    format!(" raises {}", error_names(a, raises))
 }
 
 fn signature(a: &Analysis, f: FuncId, at: Option<Span>) -> Option<String> {

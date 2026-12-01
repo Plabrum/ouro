@@ -265,6 +265,10 @@ function M.setup(opts)
   })
 
   if config.lsp then
+    -- Calls that can raise come from the server as semantic tokens with the
+    -- `raises` modifier. Link the group elsewhere to restyle them, e.g.
+    -- `vim.api.nvim_set_hl(0, '@lsp.mod.raises.ouro', { underdashed = true })`.
+    vim.api.nvim_set_hl(0, '@lsp.mod.raises.ouro', { default = true, link = 'Special' })
     vim.lsp.config('ouro', {
       cmd = config.lsp_cmd,
       filetypes = { 'ouro' },
