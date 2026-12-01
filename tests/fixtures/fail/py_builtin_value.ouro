@@ -1,0 +1,4 @@
+def main() -> None:
+    f = len
+    print(f)
+    print(max(["a"], key=len))

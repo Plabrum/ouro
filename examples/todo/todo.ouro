@@ -1,0 +1,192 @@
+# The to-do domain: tasks, commands, parsing, and applying a command to the
+# state. Every state is an immutable value; the app keeps the previous ones on
+# a stack so `undo` can bring the last one back exactly.
+
+from stack import Stack, pop, push
+
+
+enum Priority implements Eq:
+    High
+    Medium
+    Low
+
+
+record Task:
+    id: int
+    due: Date
+    priority: Priority
+    title: str
+    done: bool
+
+
+# The task list and the id the next added task gets.
+record State:
+    tasks: list[Task]
+    next_id: int
+
+
+record App:
+    state: State
+    history: Stack[State]
+
+
+enum Command:
+    Add(due: Date, priority: Priority, title: str)
+    Done(id: int)
+    Rename(id: int, title: str)
+    Undo
+    ListAll
+    ListDueBefore(date: Date)
+    ListPriority(priority: Priority)
+
+
+# What applying a command gives back: the new app and the lines to print.
+record Outcome:
+    app: App
+    lines: list[str]
+
+
+def new_app() -> App:
+    return App(state=State(tasks=[], next_id=1), history=Stack(items=[]))
+
+
+def priority_name(p: Priority) -> str:
+    match p:
+        case High:
+            return "high"
+        case Medium:
+            return "medium"
+        case Low:
+            return "low"
+
+
+def parse_priority(text: str) -> Priority | None:
+    if text == "high":
+        return Priority.High
+    if text == "medium":
+        return Priority.Medium
+    if text == "low":
+        return Priority.Low
+    return None
+
+
+def parse_date(text: str) -> Date | None:
+    match split(text, "-"):
+        case [year, month, day]:
+            y = parse_int(year) except:
+                return None
+            m = parse_int(month) except:
+                return None
+            d = parse_int(day) except:
+                return None
+            return Date.of(y, m, d)
+        case _:
+            return None
+
+
+def need_date(text: str) -> Result[Date, str]:
+    d = parse_date(text) except:
+        return Err(f"bad date '{text}' (want YYYY-MM-DD)")
+    return Ok(d)
+
+
+def need_priority(text: str) -> Result[Priority, str]:
+    p = parse_priority(text) except:
+        return Err(f"bad priority '{text}' (want high, medium or low)")
+    return Ok(p)
+
+
+def need_id(text: str) -> Result[int, str]:
+    n = parse_int(text) except:
+        return Err(f"bad id '{text}'")
+    return Ok(n)
+
+
+def parse(line: str) -> Result[Command, str]:
+    match split(strip(line), " "):
+        case ["add", date, prio, first, *rest]:
+            d = need_date(date) except e:
+                return Err(e)
+            p = need_priority(prio) except e:
+                return Err(e)
+            return Ok(Command.Add(due=d, priority=p, title=join([first] + rest, " ")))
+        case ["add", *_]:
+            return Err("add needs a date, a priority and a title")
+        case ["done", id, *_]:
+            n = need_id(id) except e:
+                return Err(e)
+            return Ok(Command.Done(id=n))
+        case ["done"]:
+            return Err("done needs a task id")
+        case ["rename", id, first, *rest]:
+            n = need_id(id) except e:
+                return Err(e)
+            return Ok(Command.Rename(id=n, title=join([first] + rest, " ")))
+        case ["rename", *_]:
+            return Err("rename needs a task id and a new title")
+        case ["undo"]:
+            return Ok(Command.Undo)
+        case ["list"]:
+            return Ok(Command.ListAll)
+        case ["list", "due-before", date]:
+            d = need_date(date) except e:
+                return Err(e)
+            return Ok(Command.ListDueBefore(date=d))
+        case ["list", "priority", prio]:
+            p = need_priority(prio) except e:
+                return Err(e)
+            return Ok(Command.ListPriority(priority=p))
+        case ["list", *_]:
+            return Err("list takes nothing, 'due-before DATE' or 'priority LEVEL'")
+        case [""]:
+            return Err("empty command")
+        case [verb, *_]:
+            return Err(f"unknown command '{verb}'")
+        case []:
+            return Err("empty command")
+
+
+def has_task(tasks: list[Task], id: int) -> bool:
+    return len([t for t in tasks if t.id == id]) > 0
+
+
+# Remember the current state, then continue with `next`.
+def remember(app: App, next: State) -> App:
+    return App(state=next, history=push(app.history, app.state))
+
+
+def mark_done(t: Task, id: int) -> Task:
+    return replace(t, done=True) if t.id == id else t
+
+
+def retitle(t: Task, id: int, title: str) -> Task:
+    return replace(t, title=title) if t.id == id else t
+
+
+def apply_add(app: App, due: Date, priority: Priority, title: str) -> Outcome:
+    s = app.state
+    task = Task(id=s.next_id, due=due, priority=priority, title=title, done=False)
+    next = State(tasks=s.tasks + [task], next_id=s.next_id + 1)
+    return Outcome(app=remember(app, next), lines=[f"added #{task.id}"])
+
+
+def apply_done(app: App, id: int) -> Result[Outcome, str]:
+    s = app.state
+    if not has_task(s.tasks, id):
+        return Err(f"no task #{id}")
+    next = replace(s, tasks=[mark_done(t, id) for t in s.tasks])
+    return Ok(Outcome(app=remember(app, next), lines=[f"done #{id}"]))
+
+
+def apply_rename(app: App, id: int, title: str) -> Result[Outcome, str]:
+    s = app.state
+    if not has_task(s.tasks, id):
+        return Err(f"no task #{id}")
+    next = replace(s, tasks=[retitle(t, id, title) for t in s.tasks])
+    return Ok(Outcome(app=remember(app, next), lines=[f"renamed #{id}"]))
+
+
+def apply_undo(app: App) -> Result[Outcome, str]:
+    p = pop(app.history) except:
+        return Err("nothing to undo")
+    return Ok(Outcome(app=App(state=p.top, history=p.rest), lines=["undone"]))

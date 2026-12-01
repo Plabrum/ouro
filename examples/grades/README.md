@@ -1,0 +1,37 @@
+# grades
+
+A course gradebook. The student data is embedded as text lines
+(`"ada,92,88,95"`), with a few bad ones. The program prints a per-student
+table (name, average, letter grade), the malformed lines with a reason each,
+class statistics, a letter-grade histogram, and the students ranked by
+average (ties by name).
+
+## Run it
+
+```
+ouro run examples/grades/main.ouro
+```
+
+## What it uses
+
+- `record Student`, and `enum ParseError` with payload cases
+  (`WrongFieldCount`, `NotANumber`, `OutOfRange`), described by a `match`.
+- `Result[int, ParseError]` and `except e: return Err(e)` to pass a parse
+  error up, `except:` on `parse_int`.
+- Matching a list's shape (`case [name, a, b, c]`, `case [first, *rest]`).
+- List comprehensions with `if`, `sum`, `len`, `join`.
+- f-string format specs (`<18`, `>8`, `>2`) for alignment.
+
+## What was awkward
+
+- **Ranking** (JC-014): no sort, so `insert` and `rank` are an insertion sort
+  by hand (about 20 lines with the comparison). Request 033-grades-ranking.
+- **One decimal place and `"#" * n`** (JC-017, JC-018) were awkward until
+  `{x:.1f}` and `str * int` landed: averages are now `float`s printed with
+  `.1f`, and bars are `"#" * n`. Letter grades are still computed from the
+  integer total (`>= 270`) so rounding can't change a grade.
+- **No loops and no indexing that can't fail**: `ranked[0]` is
+  `Student | None`, so the statistics use `match ranked: case [best, *_]`
+  and a recursive `last`.
+- Printing a table means building a `list[str]` and `join`ing it; there are
+  no `for` loops to `print` inside.

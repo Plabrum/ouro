@@ -1,0 +1,105 @@
+================================================================================
+Enum with unit and payload cases
+================================================================================
+
+enum Shape implements Eq:
+    Circle(radius: int)
+    Rect(width: int, height: int)
+    Empty
+
+--------------------------------------------------------------------------------
+
+(module
+  (enum_definition
+    name: (type_identifier)
+    relation: (implements_clause
+      target: (type_identifier))
+    body: (enum_body
+      (enum_case
+        name: (identifier)
+        fields: (case_fields
+          (case_field
+            name: (identifier)
+            type: (type_identifier))))
+      (enum_case
+        name: (identifier)
+        fields: (case_fields
+          (case_field
+            name: (identifier)
+            type: (type_identifier))
+          (case_field
+            name: (identifier)
+            type: (type_identifier))))
+      (enum_case
+        name: (identifier)))))
+
+================================================================================
+Generic enum, record and function
+================================================================================
+
+enum Tree[T]:
+    Leaf
+
+record Pair[A, B]:
+    first: A
+
+def contains[T: Eq](x: T) -> bool:
+    return True
+
+--------------------------------------------------------------------------------
+
+(module
+  (enum_definition
+    name: (type_identifier)
+    type_parameters: (type_parameters
+      (type_parameter
+        name: (type_identifier)))
+    body: (enum_body
+      (enum_case
+        name: (identifier))))
+  (record_definition
+    name: (type_identifier)
+    type_parameters: (type_parameters
+      (type_parameter
+        name: (type_identifier))
+      (type_parameter
+        name: (type_identifier)))
+    body: (record_body
+      (field_declaration
+        name: (identifier)
+        type: (type_identifier))))
+  (function_definition
+    name: (identifier)
+    type_parameters: (type_parameters
+      (type_parameter
+        name: (type_identifier)
+        bound: (type_identifier)))
+    parameters: (parameters
+      (parameter
+        name: (identifier)
+        type: (type_identifier)))
+    return_type: (type_identifier)
+    body: (block
+      (return_statement
+        value: (true)))))
+
+================================================================================
+Head words are names elsewhere: enum
+================================================================================
+
+def f(enum: int) -> int:
+    return enum
+
+--------------------------------------------------------------------------------
+
+(module
+  (function_definition
+    name: (identifier)
+    parameters: (parameters
+      (parameter
+        name: (identifier)
+        type: (type_identifier)))
+    return_type: (type_identifier)
+    body: (block
+      (return_statement
+        value: (identifier)))))

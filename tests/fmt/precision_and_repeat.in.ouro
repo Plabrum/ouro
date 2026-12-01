@@ -1,0 +1,4 @@
+def bar(n:int,avg:float)->str:
+    bars="#"*n
+    pad=2*"-"
+    return f"{bars}{pad}  {avg:>8.1f}|{avg:.0f}|{avg:<9.3f}"

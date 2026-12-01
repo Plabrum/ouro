@@ -1,0 +1,3 @@
+def main() -> None:
+    greeting = "hello
+    print(greeting)

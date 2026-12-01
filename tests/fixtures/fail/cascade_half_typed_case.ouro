@@ -1,0 +1,11 @@
+enum Op:
+    Add
+    Mul
+
+
+def f(o: Op) -> int:
+    match o:
+        case Add:
+            return 1
+        case M
+            return 2

@@ -1,0 +1,11 @@
+newtype InvoiceId = str
+
+
+def shout(s: str) -> str:
+    return s + "!"
+
+
+def main() -> None:
+    id = InvoiceId("inv-1")
+    print(shout(id))
+    print(id)

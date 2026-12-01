@@ -1,0 +1,137 @@
+================================================================================
+Function with parameters and a return type
+================================================================================
+
+def add(a: int, b: int) -> int:
+    return a + b
+
+--------------------------------------------------------------------------------
+
+(module
+  (function_definition
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier))
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (block
+      (return_statement
+        (binary_operator
+          (identifier)
+          (identifier))))))
+
+================================================================================
+Main with no parameters
+================================================================================
+
+def main() -> None:
+    pass
+
+--------------------------------------------------------------------------------
+
+(module
+  (function_definition
+    (identifier)
+    (parameters)
+    (none)
+    (block
+      (pass_statement))))
+
+================================================================================
+Optional, union, and generic types
+================================================================================
+
+def f(x: int | None, y: list[str], z: int | None | None) -> dict[str, int] | None:
+    return None
+
+--------------------------------------------------------------------------------
+
+(module
+  (function_definition
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (union_type
+          (type_identifier)
+          (none)))
+      (parameter
+        (identifier)
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (type_identifier))))
+      (parameter
+        (identifier)
+        (union_type
+          (type_identifier)
+          (none)
+          (none))))
+    (union_type
+      (generic_type
+        (type_identifier)
+        (type_arguments
+          (type_identifier)
+          (type_identifier)))
+      (none))
+    (block
+      (return_statement
+        (none)))))
+
+================================================================================
+Parameters across lines with a trailing comma
+================================================================================
+
+def f(
+    a: int,
+    b: str,
+) -> bool:
+    return True
+
+--------------------------------------------------------------------------------
+
+(module
+  (function_definition
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier))
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (block
+      (return_statement
+        (true)))))
+
+================================================================================
+Two declarations
+================================================================================
+
+def a() -> None:
+    pass
+
+
+def b() -> None:
+    pass
+
+--------------------------------------------------------------------------------
+
+(module
+  (function_definition
+    (identifier)
+    (parameters)
+    (none)
+    (block
+      (pass_statement)))
+  (function_definition
+    (identifier)
+    (parameters)
+    (none)
+    (block
+      (pass_statement))))

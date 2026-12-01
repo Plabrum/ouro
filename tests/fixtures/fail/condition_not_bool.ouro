@@ -1,0 +1,11 @@
+# No truthiness: an `if` condition must be `bool`.
+
+
+def describe(count: int) -> str:
+    if count:
+        return "some"
+    return "none"
+
+
+def main() -> None:
+    print(describe(2))

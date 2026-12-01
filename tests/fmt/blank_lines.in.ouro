@@ -1,0 +1,29 @@
+
+
+
+def a() -> None:
+
+    x = 1
+
+
+
+    y = 2
+    print(x)
+    print(y)
+def b() -> None:
+    pass
+
+
+
+
+def c() -> None:
+    if True:
+
+        pass
+
+
+    else:
+        pass
+
+
+

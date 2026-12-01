@@ -1,0 +1,6 @@
+record W[T, U]:
+    c: Result[T, U]
+
+def main() -> None:
+    w = W(c=Ok(1))
+    print(1)

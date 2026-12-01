@@ -1,0 +1,11 @@
+newtype InvoiceId = str
+newtype OrderId = str
+
+
+def find_invoice(id: InvoiceId) -> str:
+    return id.value
+
+
+def main() -> None:
+    order = OrderId("ord-7")
+    print(find_invoice(order))

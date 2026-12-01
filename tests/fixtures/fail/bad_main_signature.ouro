@@ -1,0 +1,6 @@
+# `main` must be `def main() -> None`.
+
+
+def main(args: str) -> int:
+    print(args)
+    return 0

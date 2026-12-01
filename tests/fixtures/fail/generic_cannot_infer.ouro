@@ -1,0 +1,6 @@
+# Nothing here says what the error type of this `Result` is.
+
+
+def main() -> None:
+    _ = Ok(1)
+    print("done")

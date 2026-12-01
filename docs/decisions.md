@@ -1,0 +1,598 @@
+# Design Decisions
+
+The running log of language decisions, alongside `design.md` (vision),
+`v0.md` and `v1.md` (milestones), and `architecture.md` (compiler internals).
+Keyword names are still placeholders.
+
+Each section separates **Decided** (explicitly agreed) from **Proposed**
+(recommended and not objected to, but not yet confirmed). Promote or revise
+proposed items as they come up.
+
+**Scope terms.** **v0** (`v0.md`) is a small language with the full tooling
+loop. **v1** (`v1.md`) adds the ledger and actions on top of it. Items marked
+"later" are candidates for a release after v1. "For now" means "for v0 and v1,
+open to revisiting later".
+
+## Core principle
+
+**Decided**
+
+- **Strong static type checking, with almost no runtime failures.** If an
+  operation can fail, the type system should say so (`T | None`, `Result`), or
+  the compiler should reject the program. Prefer designs that fail at compile
+  time over ones that assume success and throw at runtime. For example,
+  universal structural equality was ruled out because it crashes at runtime on
+  values that cannot be compared.
+- **When a runtime error is acceptable:** when the program is correct as
+  written, but the data has gone outside the bounds it was designed for. The
+  program must not keep running with a wrong answer. The accepted runtime
+  failures are integer overflow, stack exhaustion, running out of memory, and,
+  for now, integer division by zero.
+
+## Identity
+
+**Decided**
+
+- The language is **Ouro**, with the file extension `.ouro`.
+- Ouro is its own language. Rust is an invisible backend, and users never see,
+  name, or call Rust. Rust interop and embedding are explicitly out of scope.
+- There is no host program. HTTP, JSON, I/O, and executors come from Ouro's own
+  runtime and standard library. Those are implemented in Rust internally but
+  exposed only as Ouro modules.
+- The compiler is written in Rust. It has its own indentation-aware lexer and
+  parser, so the syntax is free to diverge from Python's grammar.
+- The compiler emits a Cargo project and builds it. This is an internal detail,
+  and there is no user-facing package model yet.
+- Source locations are kept through every compiler stage. Diagnostics always
+  point at Ouro source, never at generated Rust.
+
+## Paradigm
+
+**Decided**
+
+- Ouro is functional in the ML/OCaml style. Ouro values are immutable, and
+  bindings cannot be reassigned. Effects such as `print` are allowed anywhere
+  for now.
+- Things that change over time are modeled by passing new values forward. For
+  example, applying a posting returns an updated ledger value, and the app
+  explicitly passes that value into the next operation.
+- Functions are declared with `def`.
+- Functions use an explicit `return`. A function's value is never its last
+  expression.
+- **Return rules:**
+  - Every path through a function that returns a value must reach a `return`.
+  - A `-> None` function may reach the end of its body, or use a bare `return`.
+  - Code after a statement that always returns, such as a `match` in which
+    every arm returns, is an unreachable-code error.
+- There are no mutable variables, no `while`, and no `for` statement. Iteration
+  is recursion plus list comprehensions.
+- A self call in return position (`return f(...)`) is a tail call and compiles
+  to a loop.
+- **No shadowing, for now.** Binding a name that is already visible is a
+  compile error. Visible names include locals, parameters, imports, top-level
+  names, and built-ins. Sibling branches (`if`/`else` arms, `case` arms) may
+  each bind the same name.
+- **Explicit discard.** A call whose result is not `None` cannot be used
+  silently as a statement. Write `_ = f()` to discard the result. This matters
+  most for `Result`, where a dropped error would be a silent failure.
+
+**Proposed**
+
+- `if`/`elif`/`else` and `match` are statements. Conditional values use
+  `a if cond else b`.
+- Only calls can stand alone as statements. A bare `x + 1` is an error.
+- Names bound inside a block do not escape it, unlike Python.
+- There is no truthiness: conditions must be `bool`.
+- Unsupported Python keywords are reserved and give guiding errors. For
+  example, `while` points to recursion, and `+=` explains that bindings are
+  immutable.
+
+## Types
+
+**Decided**
+
+- Built-in types use lowercase names, as in Python: `int`, `float`, `bool`,
+  `str`, `None`, `list[T]`, and `tuple[A, B]`. The capitalization rule (see
+  Enums, ADTs, and patterns) applies to user-defined types and variants.
+- `T | None` is the built-in optional type:
+  - It is the only union form for now.
+  - It is part of the language, not an enum with a `None` variant. There is no
+    `Some(x)`.
+  - `None` is a value. It is also what `-> None` functions return.
+  - Optionals flatten: `(T | None) | None` is `T | None`, including when a
+    generic `T` is itself optional. A function that must tell "nothing there"
+    apart from "a value that is `None`" returns a variant such as
+    `Empty | Found(value: T)`, where `Found(None)` carries exactly that
+    information. Use this example to test the design.
+  - `x is None` and `x is not None` test for absence and narrow the type.
+- **Narrowing** applies to locals and stored fields, which are all immutable:
+  - It survives an early return, so after `if x is None: return ...`, `x` has
+    type `T` for the rest of the block.
+  - Computed properties are never narrowed, because they are recomputed on
+    every access. To narrow one, bind its result to a local first.
+- A field of type `T | None` must still be supplied at construction unless it
+  declares a default. When an API needs to distinguish omitted, cleared, and
+  set, use an explicit three-case variant.
+- Generics in milestone 2: `list[T]`, `T | None`, and whatever contracts need,
+  in Python 3.12 style (`def diff[Source](...)`, `contract PostingRule[Source]`).
+- Generic inference preserves distinct types. A function that requires two
+  arguments of the same `T` rejects an `InvoiceId` paired with an `OrderId`.
+- Function parameters and return types are annotated, and local types are
+  inferred. The exception is hooks inside a `posting` declaration: their
+  signatures are inferred from the contract, and annotations are optional but
+  must match the contract when written.
+- An empty list literal needs a type from its context. Without one, the
+  compiler asks for an annotation.
+- General function values and lambdas wait until a concrete example needs them.
+  Contract implementations are values, which is enough for catalogs.
+
+**Proposed**
+
+- `int` is 64-bit. `float` is a 64-bit IEEE float.
+
+## Lists and tuples
+
+**Decided**
+
+- Milestone 2 adds list comprehensions with `if` filters and multiple `for`
+  clauses, `len`, and `sum`.
+- `+` concatenates lists.
+- `match` supports list patterns: `case []:` and `case [first, *rest]:`.
+- `sum` works on `list[int]` and `list[float]`. Summing an empty `list[int]`
+  gives `0`, and an empty `list[float]` gives `0.0`. The element type must be
+  known.
+- `tuple[A, B]` is a fixed-arity positional value. Only the tuple behavior the
+  examples use is specified: construction `(a, b)`, tuple patterns, and `Eq`
+  when every element type is `Eq`.
+
+## Numbers and failure cases
+
+**Decided**
+
+- `int` is a fast 64-bit integer. Arbitrary-precision integers are an opt-in
+  standard-library type (`BigInt`) that supports the same operators, with
+  explicit conversion between the two.
+- `int` overflow traps at runtime, and it never wraps silently. The standard
+  library adds `checked_*` functions that return `int | None`, and explicitly
+  named wrapping functions for hashing and checksums.
+- Integer `//` and `%` by zero trap for now, and `checked_div` returns
+  `int | None`. This is a pragmatic exception: a zero divisor usually comes
+  from data, so it does not really pass the bounds test. Revisit typed options
+  later, such as literal-aware typing or a `NonZero[int]` divisor.
+
+**Proposed**
+
+- There is no implicit mixing of `int` and `float`; convert with `float(x)` or
+  `int(x)`.
+- `/` is float-only and `//` is int-only. `//` and `%` follow Python's floor
+  semantics.
+- Data-dependent lookups return `T | None`: `xs[i]`, `d[k]`, `max`, `min`,
+  `first` on lists that may be empty, and parsing such as `int("...")` (or
+  `Result` for parsing).
+- `int ** negative` traps, because it is a bug rather than a data case.
+
+## Dates
+
+**Decided**
+
+- `Date` is a standard-library calendar date with a checked construction path
+  and equality. Timestamps and time zones wait until an example needs them.
+
+## Aliases and distinct types
+
+**Decided**
+
+- `type X = ...` is a transparent alias, following Python 3.12. For example,
+  `type LookupKey = tuple[str, str]` is just a shorter name for the tuple
+  type.
+- Distinct types have their own declaration (working name `newtype`). Different
+  kinds of ID are different types, and an `OrderId` is never accepted where an
+  `InvoiceId` is expected.
+- **Conversion is explicit.** An `InvoiceId` never silently becomes a `str`. You
+  construct one explicitly, as in `InvoiceId("inv-1")`, and unwrap it
+  explicitly at the boundary that needs a string.
+- Hierarchies of distinct types (for example, an `ObjectId` that both
+  `InvoiceId` and `OrderId` belong to) are deferred.
+
+**Proposed**
+
+- Unwrapping is spelled `id.value`.
+- A distinct type has the same runtime representation as its base type and
+  inherits its `Eq` and `Hash`.
+
+## Effects
+
+**Decided**
+
+- Effects (I/O, clock, randomness, network) are untracked in v0 and v1: any
+  function can perform them, as in Python and OCaml.
+- Revisit after v1. One option is to pass I/O in as parameters, which
+  would let the language enforce constraints such as "posting rules cannot
+  query the database".
+
+## Equality, ordering, hashing
+
+**Decided**
+
+- `Eq` is a built-in contract that promises an equivalence relation, and `==`
+  requires it. Comparing values that are not `Eq`, such as contract
+  implementations or function values, is a compile error, never a runtime
+  crash.
+- Records and enums opt in: `record Invoice implements Eq:`. The compiler
+  generates field-by-field equality and reports any field that is not `Eq` at
+  the declaration.
+- Equality is conditional for generics: `Page[T]` is `Eq` when `T` is.
+- Generic code states the requirement as a bound:
+  `def contains[T: Eq](xs: list[T], x: T) -> bool`.
+- `Ord` and `Hash` build on `Eq`.
+- Built-in types:
+  - `int`, `str`, `bool`, and `None` are `Eq`.
+  - `list[T]`, `T | None`, and tuples are `Eq` when their element or payload
+    types are.
+- **`float` is not `Eq` for now,** because `NaN != NaN` breaks the
+  equivalence-relation promise. Whether floats support ordinary `==`, and
+  whether Ouro needs a float type with total equality, are separate open
+  questions.
+
+## Calls and construction
+
+**Decided**
+
+- Function calls follow Python's rules: positional and keyword arguments.
+- Record constructors and record patterns require named fields (see Records).
+- Variant payloads follow Python's call rules, positional or named, in both
+  construction and patterns: `Ok(value)`, `Shape.Rect(width=2.0, height=3.0)`,
+  `case Rect(w, h):`.
+- **The dot call:**
+  - A record method receives the record as `self`: `inv.total()` and
+    `Invoice.total(inv)` are the same call.
+  - A hook called on a module or a contract value receives no receiver:
+    `InvoiceRecognition.entries(invoice)` and `rule.entries(invoice)`.
+
+## Records
+
+**Decided**
+
+- The guiding rule: a record's fields describe what it stores, its properties
+  describe what can be computed, and its constructors control which values are
+  valid.
+- Records are nominal and immutable. They have named, typed fields, explicit
+  defaults, methods, and computed properties.
+- Construction and record patterns always use named fields:
+  `Entry(debit=..., credit=...)` and `case Invoice(state=Draft)`. Reordering
+  fields never changes what existing code means. Positional construction is
+  deferred, not ruled out.
+- `replace(record, field=value)` creates an updated copy and is type-checked
+  like a constructor.
+- Model lifecycle state as a variant in one field, not as correlated fields.
+  `status = APPROVED` alongside `approved_on: Date | None` allows invalid
+  combinations. `Approved(on: Date)` makes the date required exactly where it
+  applies.
+- Properties are read-only and recomputed on every access. They are meant for
+  derivations such as `total_cents`. Immutability does not make a property
+  pure, and compiler-enforced purity is a separate decision.
+- Generated equality depends on the fields supporting equality (see Equality).
+- The default codec covers stored fields only. An API that needs a computed
+  value puts it on a response record explicitly.
+- Invariants start with smart constructors that return `Result`. When a module
+  keeps raw construction private, `replace` and generated decoders must
+  respect that boundary too.
+- Visibility is a keyword. Names are public by default, and `private` hides a
+  declaration or field outside its file. A private field cannot be named
+  outside its file, so code there cannot construct the record, `replace` it,
+  or match on that field.
+
+```python
+enum InvoiceState implements Eq:
+    Draft
+    Approved(on: Date)
+
+record Invoice implements Eq:
+    id: InvoiceId
+    lines: list[Line]
+    state: InvoiceState = InvoiceState.Draft
+
+    property total_cents(self) -> int:
+        return sum([line.cents for line in self.lines])
+
+approved = replace(draft, state=InvoiceState.Approved(on=feb_14))
+```
+
+**Proposed**
+
+- Default values are constants for now: literals, enum cases, or `None`.
+- Methods take an explicit `self`.
+- Properties are declared as `property name(self) -> T:`, not with a decorator,
+  so they share the uniform declaration header.
+- Ordering and hashing are not generated for now.
+- A record with private fields gets no automatic decoder. Decoding goes
+  through its smart constructor, and a validation failure becomes a decoding
+  error.
+
+## Enums, ADTs, and patterns
+
+**Decided**
+
+- One `enum` construct covers simple enums, variants with payloads, and generic
+  ADTs.
+- Payload fields are named, like record fields.
+- In expressions, constructors are always qualified:
+  `Account.SUPPLIES_EXPENSE`, `Shape.Circle(radius=2.0)`. The only
+  exceptions are `Ok`, `Err`, and `None`, which are in scope everywhere.
+
+```python
+enum Account:
+    SUPPLIES_EXPENSE
+    ACCOUNTS_PAYABLE
+
+enum Shape:
+    Circle(radius: float)
+    Rect(width: float, height: float)
+    Empty
+
+enum Result[T, E]:          # stdlib, written in Ouro
+    Ok(value: T)
+    Err(error: E)
+```
+
+- Patterns follow OCaml, using Python's `match`/`case` syntax:
+  - In a pattern, a capitalized name is a constructor and a lowercase name is a
+    binding. User-defined types and variants must be capitalized.
+  - Constructors are unqualified in patterns and resolve against the type of
+    the value being matched.
+  - Patterns can be nested, use or-patterns (`A | B`), `as` bindings, list
+    patterns, and guards (`case Rect(w, h) if w == h:`).
+  - Missing cases and unreachable cases are compile errors, not warnings.
+
+```python
+match find_invoice(invoice_id):     # returns Invoice | None
+    case None:
+        return []
+    case invoice:                   # binds; invoice is an Invoice here
+        return [...]
+```
+
+**Proposed**
+
+- Enum values use Swift's semantics with Python's spelling:
+  - Values are allowed only on enums without payloads, and are all or nothing.
+  - The compiler generates `.value` and `from_value(...) -> T | None`.
+  - Codecs use the value when there is one and the variant name otherwise.
+  - Revisit whether persisted enums must declare values, so that renaming a
+    variant cannot corrupt stored data.
+
+```python
+enum Account(str):
+    SUPPLIES_EXPENSE = "5100"
+    ACCOUNTS_PAYABLE = "2000"
+```
+
+## Errors
+
+**Decided**
+
+- Fallible operations return a typed `Result[T, E]`, and errors propagate
+  explicitly.
+- `match` on a `Result` is always available.
+- The `except` binding is the first shorthand. It evaluates the expression once
+  and binds the success value on `Ok`. On `Err`, it binds the error and runs
+  the block, which must exit the function.
+
+```python
+order = orders.get(input.order_id) except e:
+    return Err(to_approve_error(e, input.order_id))
+```
+
+- `?` is deferred. Revisit it once an action with two or three fallible calls
+  exists to compare against.
+
+**Proposed**
+
+- `except` also applies to `T | None`, with no error to bind:
+  `order = find(id) except: return Err(ApproveError.UnknownOrder(id))`.
+
+## Contracts and implementations
+
+**Decided**
+
+- A `contract` declares an extension point:
+  - A hook declared without a body is required.
+  - A hook declared with a body is a default that implementations may override.
+  - A field-style declaration (`id: str`) is a required constant.
+- Inside a contract, a default hook calls the current implementation's other
+  hooks explicitly through `Self`, as in `Self.lookup_key(source)`.
+- Engine-owned behavior is an ordinary function outside the contract, so no
+  implementation can override it.
+- `module X implements Contract[T]:` declares a named, stateless
+  implementation. It supplies constants as `id = "..."`, and its hooks can be
+  called directly, as in `X.entries(invoice)`.
+- Immutable top-level declarations are allowed.
+- Apps build catalogs explicitly. Importing a module never registers anything.
+
+```python
+contract PostingRule[Source]:
+    id: str
+    def lookup_key(source: Source) -> str
+    def entries(source: Source) -> list[Entry]
+
+def diff[Source](rule: PostingRule[Source], source: Source, ledger: Ledger) -> PostingDiff:
+    ...
+```
+
+## The `posting` form (milestone 3)
+
+**Decided**
+
+- `posting X(Source):` is a compiler-defined form for milestone 3. The
+  compiler owns its syntax and expansion, but `from ledger import posting`
+  identifies the ledger's contract. The compiler checks against that
+  declaration and does not treat any type name as globally special. This is a
+  stepping stone to library-defined forms.
+- The form:
+  - binds the source type once and infers hook signatures from the contract;
+  - checks every hook against the contract and reports errors at the
+    declaration;
+  - requires an explicit `id`, so renaming the implementation leaves its ledger
+    identity intact;
+  - keeps `X` as the rule itself and generates exactly one extra member,
+    `X.descriptor`.
+- **One catalog per source type for milestone 3.**
+  - A `PostingDescriptor[Invoice]` is one rule's stable ID plus a callable
+    implementation of `PostingRule[Invoice]`.
+  - A `PostingCatalog[Invoice]` is the app's collection of those descriptors,
+    with lookup, iteration, and dispatch.
+  - `InvoiceRecognition` and `InvoiceTax` can have different implementations
+    while contributing the same descriptor type.
+  - A catalog spanning unrelated source types waits until an example needs it.
+- Duplicate IDs are detected when the catalog is built, because a catalog built
+  from computed values needs that check anyway. A compile-time diagnostic for a
+  literal list is a later improvement.
+- `lookup_key` returns a `str`: only the source key. The engine combines it
+  with the rule's `id`.
+- `PostingFactory` is dropped. Rules return plain `Entry` records, and the
+  engine validates them and attaches metadata.
+
+```python
+from ledger import posting
+
+posting InvoiceRecognition(Invoice):
+    id = "invoice_recognition"
+
+    def lookup_key(invoice):
+        return invoice.id.value
+
+    def entries(invoice):
+        match invoice.state:
+            case Draft:
+                return []
+            case Approved(on=date):
+                return [Entry(effective_date=date, debit=Account.SUPPLIES_EXPENSE,
+                              credit=Account.ACCOUNTS_PAYABLE, cents=invoice.total_cents)]
+
+rules = PostingCatalog(descriptors=[InvoiceRecognition.descriptor, InvoiceTax.descriptor])
+```
+
+**Proposed**
+
+- `id` must be a string literal, so it stays stable and searchable.
+- Building a catalog returns `Result[PostingCatalog[Invoice], DuplicateRuleId]`,
+  so a duplicate is a typed failure, not a trap.
+
+## Modules and files
+
+**Decided**
+
+- Visibility uses the `private` keyword, and names are public by default (see
+  Records).
+
+**Proposed**
+
+- A file is a module and a directory is a package. There are no `__init__`
+  files and no module declarations.
+- Imports are `from x import a, b` and `import x`. There is no `import *`.
+- Import cycles are not allowed.
+- An inline `module` exists only as a contract implementation for now, not as
+  a general namespace.
+
+## State
+
+**Proposed**
+
+- Milestone 4 stays pure: `diff` returns the adjustment as a value, and
+  committing it returns the next ledger value.
+- Explicit state (services, dependencies, I/O handles) is designed alongside
+  milestone 5's actions and runtime.
+
+## Open questions
+
+- Whether `float` supports ordinary `==` despite not being `Eq`, and whether
+  Ouro needs a float type with total equality.
+- What `Date` needs beyond equality. The closed-period policy in milestone 4
+  compares dates, which implies `Ord`.
+- How actions receive dependencies (repository, I/O), and what the standard
+  library provides for HTTP and JSON.
+- Syntax highlighting, and telling language keywords apart from library
+  keywords. The current lean is that library keywords must be imported, with
+  LSP semantic tokens to color them.
+
+## Decided overnight (needs Phil's review)
+
+Small gaps the docs didn't cover, decided by the overnight controller with the
+simplest answer that fits the core thesis. Each is cheap to change.
+
+- **`check` doesn't require `main`.** Only `ouro run`/`ouro build` require
+  `def main() -> None`, because v1 library modules have no entry point.
+- **Newtype spelling:** `newtype InvoiceId = str`, mirroring `type X = ...`.
+  Construct with `InvoiceId("inv-1")`, unwrap with `.value`.
+- **Printing a newtype** is an error that suggests `.value` (consistent with
+  "conversion is explicit"); records aren't printable.
+- **`Date` and `Ord` on scalars:** `Date` implements `Ord`; `< <= > >=` work
+  on `int`, `float`, `str`, and `Date` (settled before the night began).
+- **Catalog build** returns `Result[PostingCatalog[S], DuplicateRuleId]`
+  (settled before the night began).
+- **Float division by zero** follows IEEE (`1.0 / 0.0` is `inf`, `0.0 / 0.0`
+  is `nan`) instead of trapping, since `float` is a 64-bit IEEE float and only
+  *integer* division by zero is an accepted trap.
+- **List indexing:** `xs[i]` is `T | None`; a negative or out-of-range index
+  is `None`. No Python-style negative indexing (it hides off-by-one bugs).
+- **`range(stop)` / `range(start, stop)`** return `list[int]`, so grids and
+  tables don't need hand-written recursion to build `[0..n)`.
+- **`Date` construction:** `Date.of(year, month, day) -> Date | None` is the
+  checked construction path; `Date` has `.year`/`.month`/`.day`, `Eq`, `Ord`,
+  and prints in ISO form (`2026-02-14`).
+- **Tail position through conditional expressions:** in
+  `return f(a) if c else g(b)`, each arm is in tail position, so a self call
+  there compiles to a loop like `return f(a)`.
+- **Number literals follow Python:** `007` and `1__0` are errors.
+- **`str(x)` accepts exactly what f-strings accept**, optionals included
+  (`str(None)` is `"None"`), so `print`, f-strings and `str` agree.
+- **Float `**`** follows IEEE (`0.0 ** -1.0` is `inf`), like float `/`.
+- **`len(s: str) -> int`** counts Unicode code points, as in Python (the
+  same name as `len` on lists).
+- **Judgment calls** (tier-C questions decided overnight at Phil's request)
+  are in `docs/judgment-calls.md`: JC-001 converting NaN to `int` joins
+  integer division by zero as an accepted "for now" runtime failure;
+  JC-002 f-string format specs are a strict, compile-time-checked Python
+  subset `[<|>][0][width][,]`; JC-003 no `str * int`.
+- Details from task 016: tail position goes through nested conditional
+  expressions and parentheses; number-literal errors use Python's exact
+  wording; `str("s")` is accepted (it's in the f-string set). A literal
+  `None`-typed value (e.g. `str(None)` written out) stays unprintable, like
+  `print(None)`; an optional *holding* `None` prints `None`.
+- **Parenthesized imports:** `from m import (a, b,)` across lines with an
+  optional trailing comma, as in Python; the formatter uses it for imports
+  that don't fit on one line.
+- **Text built-ins** (JC-010, built with `examples/report`): `chars(s)`,
+  `split(s, sep)`, `parse_int(s) -> int | None` (optional sign, ASCII
+  digits; out of range is `None`). This is the `int("...")` parsing that
+  "Data-dependent lookups" anticipates, spelled `parse_int`.
+- **`checked_mod` and `checked_pow`** (request 037, `examples/parse`): the
+  rest of the `checked_*` family. `checked_mod(a, b)` is `None` only when
+  `b == 0` and otherwise follows `%`'s floor semantics. `checked_pow(b, e)`
+  is `None` when `e < 0` or the result overflows. `checked_pow(x, 0) == 1`.
+- **Two diagnostics** (task 036 review):
+  - Using an unhandled `T | None` result as a `T` (typically a missing
+    `except:`) reports one error at the first use, not follow-on mismatches.
+    Its note says where the value came from and how to handle it: `except:`
+    or an `is None` check.
+  - `f"{x=}"` (Python's debug form) gets its own message instead of
+    "unsupported format spec": it isn't supported, so write `x={x}`.
+- **Messages for Python habits** (task 041, cold-start user test). When
+  Python code meets a missing Ouro feature, the error names the Ouro way:
+  - `s.split(x)` and other method calls on built-in types → "`str` has no
+    methods; text functions are called as `split(s, sep)`". Name the
+    matching free function when one exists (`split`, `join`, `strip`,
+    `chars`, `len`).
+  - `{` where an expression starts → "Ouro has no dict or set literals",
+    with a note to use a list of records or tuples.
+  - `for` → also mention comprehensions for building a list.
+  - A built-in used as a value (`key=len`) → lead with "functions can't be
+    used as values yet".
+  - `ouro <cmd> --help` prints that command's own usage.
+- **Two more messages** (task 045, second cold-start test):
+  - `except` after an expression that isn't a binding's right-hand side
+    (`return xs[i] except: ...`): "`except` can only follow a binding:
+    `x = expr except: ...`", with a note to bind first.
+  - Tuple unpacking in a comprehension's `for`: the note shows the working
+    shape, a helper function that does `match t: case (a, b):`, called from
+    the comprehension.

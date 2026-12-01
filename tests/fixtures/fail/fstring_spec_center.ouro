@@ -1,0 +1,4 @@
+# `^` (centring) is not in the subset.
+def main() -> None:
+    title = "Report"
+    print(f"{title:^20}")

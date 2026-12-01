@@ -1,0 +1,41 @@
+# Records, newtypes and aliases.
+newtype InvoiceId = str
+type Cents = int
+type MaybeName = str | None
+
+
+newtype OrderId = str
+
+
+record Invoice implements Eq:  # end of header
+    # leading comment for the first field
+    id: InvoiceId
+    total: Cents = 0  # trailing
+    note: str | None = None
+
+    property doubled(self) -> int:
+        # inside a property
+        return self.total * 2
+
+    # about with_total
+    def with_total(self, total: int) -> Invoice:
+        return replace(self, total=total)
+    # last comment in the record
+
+
+# between declarations
+record Empty_ish:
+    flag: bool = True
+
+
+def main() -> None:
+    inv = Invoice(id=InvoiceId("a"), total=3)
+    print(
+        inv.total,
+        inv.doubled,
+        Invoice.with_total(inv, total=4).total,
+        replace(
+            inv,
+            note="a very long note that pushes this call past the line width limit",
+        ).total,
+    )

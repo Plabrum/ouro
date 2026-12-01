@@ -1,0 +1,107 @@
+================
+contract and module
+================
+from ledger import posting, Entry
+import domain.invoices
+
+contract Greeter[T]:
+    id: str
+
+    def name(subject: T) -> str
+
+    def greeting(subject: T) -> str:
+        return Self.name(subject)
+
+module Friendly implements Greeter[Person]:
+    id = "friendly"
+
+    def name(subject):
+        return subject.first
+
+posting Rule(Invoice):
+    id = "rule"
+
+    def entries(invoice):
+        return []
+
+---
+
+(module
+  (import_from_statement
+    module: (dotted_name
+      (identifier))
+    name: (identifier)
+    name: (identifier))
+  (import_statement
+    module: (dotted_name
+      (identifier)
+      (identifier)))
+  (contract_definition
+    name: (type_identifier)
+    type_parameters: (type_parameters
+      (type_parameter
+        name: (type_identifier)))
+    body: (contract_body
+      (field_declaration
+        name: (identifier)
+        type: (type_identifier))
+      (function_signature
+        name: (identifier)
+        parameters: (parameters
+          (parameter
+            name: (identifier)
+            type: (type_identifier)))
+        return_type: (type_identifier))
+      (function_definition
+        name: (identifier)
+        parameters: (parameters
+          (parameter
+            name: (identifier)
+            type: (type_identifier)))
+        return_type: (type_identifier)
+        body: (block
+          (return_statement
+            value: (call
+              function: (attribute
+                object: (identifier)
+                attribute: (identifier))
+              arguments: (argument_list
+                (identifier))))))))
+  (module_definition
+    name: (type_identifier)
+    relation: (implements_clause
+      target: (generic_type
+        name: (type_identifier)
+        arguments: (type_arguments
+          (type_identifier))))
+    body: (implementation_body
+      (constant_definition
+        name: (identifier)
+        value: (string
+          (string_content)))
+      (function_definition
+        name: (identifier)
+        parameters: (parameters
+          (parameter
+            name: (identifier)))
+        body: (block
+          (return_statement
+            value: (attribute
+              object: (identifier)
+              attribute: (identifier)))))))
+  (posting_definition
+    name: (type_identifier)
+    source: (type_identifier)
+    body: (implementation_body
+      (constant_definition
+        name: (identifier)
+        value: (string
+          (string_content)))
+      (function_definition
+        name: (identifier)
+        parameters: (parameters
+          (parameter
+            name: (identifier)))
+        body: (block
+          (return_statement
+            value: (list)))))))

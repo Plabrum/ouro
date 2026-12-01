@@ -1,0 +1,181 @@
+================================================================================
+Match with literal, or, guard and wildcard patterns
+================================================================================
+
+def f(n: int) -> int:
+    match n:
+        case 0:
+            return 1
+        case 1 | 2 | -3:
+            return 2
+        case big if big > 100:
+            return 3
+        case _:
+            return 4
+
+--------------------------------------------------------------------------------
+
+(module
+  (function_definition
+    name: (identifier)
+    parameters: (parameters
+      (parameter
+        name: (identifier)
+        type: (type_identifier)))
+    return_type: (type_identifier)
+    body: (block
+      (match_statement
+        subject: (identifier)
+        body: (match_body
+          (case_clause
+            pattern: (integer)
+            body: (block
+              (return_statement
+                value: (integer))))
+          (case_clause
+            pattern: (or_pattern
+              (integer)
+              (integer)
+              (negative_pattern
+                (integer)))
+            body: (block
+              (return_statement
+                value: (integer))))
+          (case_clause
+            pattern: (identifier)
+            guard: (guard
+              condition: (comparison_operator
+                left: (identifier)
+                right: (integer)))
+            body: (block
+              (return_statement
+                value: (integer))))
+          (case_clause
+            pattern: (identifier)
+            body: (block
+              (return_statement
+                value: (integer)))))))))
+
+================================================================================
+Constructor, tuple, as and list patterns
+================================================================================
+
+def f(x: int) -> int:
+    match x:
+        case Move(dx=dx, dy=0) as m:
+            pass
+        case (Num(0), y) | (y, Num(0)):
+            pass
+        case [first, *rest]:
+            pass
+        case [*_]:
+            pass
+        case []:
+            pass
+
+--------------------------------------------------------------------------------
+
+(module
+  (function_definition
+    name: (identifier)
+    parameters: (parameters
+      (parameter
+        name: (identifier)
+        type: (type_identifier)))
+    return_type: (type_identifier)
+    body: (block
+      (match_statement
+        subject: (identifier)
+        body: (match_body
+          (case_clause
+            pattern: (as_pattern
+              (constructor_pattern
+                name: (identifier)
+                arguments: (pattern_arguments
+                  (keyword_pattern
+                    name: (identifier)
+                    pattern: (identifier))
+                  (keyword_pattern
+                    name: (identifier)
+                    pattern: (integer))))
+              alias: (identifier))
+            body: (block
+              (pass_statement)))
+          (case_clause
+            pattern: (or_pattern
+              (tuple_pattern
+                (constructor_pattern
+                  name: (identifier)
+                  arguments: (pattern_arguments
+                    (integer)))
+                (identifier))
+              (tuple_pattern
+                (identifier)
+                (constructor_pattern
+                  name: (identifier)
+                  arguments: (pattern_arguments
+                    (integer)))))
+            body: (block
+              (pass_statement)))
+          (case_clause
+            pattern: (list_pattern
+              (identifier)
+              (rest_pattern
+                name: (identifier)))
+            body: (block
+              (pass_statement)))
+          (case_clause
+            pattern: (list_pattern
+              (rest_pattern
+                name: (identifier)))
+            body: (block
+              (pass_statement)))
+          (case_clause
+            pattern: (list_pattern)
+            body: (block
+              (pass_statement))))))))
+
+================================================================================
+Except clauses
+================================================================================
+
+def f(x: int) -> int:
+    a = g(x) except err:
+        return 0
+    b: int = g(x) except: return 1
+    return a
+
+--------------------------------------------------------------------------------
+
+(module
+  (function_definition
+    name: (identifier)
+    parameters: (parameters
+      (parameter
+        name: (identifier)
+        type: (type_identifier)))
+    return_type: (type_identifier)
+    body: (block
+      (except_binding
+        name: (identifier)
+        value: (call
+          function: (identifier)
+          arguments: (argument_list
+            (identifier)))
+        except: (except_clause
+          name: (identifier)
+          body: (block
+            (return_statement
+              value: (integer)))))
+      (except_binding
+        name: (identifier)
+        type: (type_identifier)
+        value: (call
+          function: (identifier)
+          arguments: (argument_list
+            (identifier)))
+        except: (except_clause
+          body: (return_statement
+            value: (integer))))
+      (return_statement
+        value: (identifier)))))

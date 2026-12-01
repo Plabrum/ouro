@@ -1,0 +1,109 @@
+================================================================================
+Comments in every position
+================================================================================
+
+# Before a declaration.
+def greet(name: str) -> str:  # trailing on a header
+    # At the start of a block.
+    x = 1  # trailing on a statement
+    return name
+    # At the end of a block.
+# At the end of the file.
+
+--------------------------------------------------------------------------------
+
+(module
+  (comment)
+  (function_definition
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (comment)
+    (block
+      (comment)
+      (binding
+        (identifier)
+        (integer))
+      (comment)
+      (return_statement
+        (identifier))
+      (comment)))
+  (comment))
+
+================================================================================
+Blank and comment-only lines produce no tokens
+================================================================================
+
+def main() -> None:
+
+    x = 1
+        # An over-indented comment.
+
+    # A comment between statements.
+    print(x)
+
+--------------------------------------------------------------------------------
+
+(module
+  (function_definition
+    (identifier)
+    (parameters)
+    (none)
+    (block
+      (binding
+        (identifier)
+        (integer))
+      (comment)
+      (comment)
+      (expression_statement
+        (call
+          (identifier)
+          (argument_list
+            (identifier)))))))
+
+================================================================================
+Comments inside brackets
+================================================================================
+
+def main() -> None:
+    print(
+        1,  # a comment inside brackets
+        # on its own line
+        2,
+    )
+
+--------------------------------------------------------------------------------
+
+(module
+  (function_definition
+    (identifier)
+    (parameters)
+    (none)
+    (block
+      (expression_statement
+        (call
+          (identifier)
+          (argument_list
+            (integer)
+            (comment)
+            (comment)
+            (integer)))))))
+
+================================================================================
+File without a trailing newline
+================================================================================
+
+def main() -> None:
+    pass
+--------------------------------------------------------------------------------
+
+(module
+  (function_definition
+    (identifier)
+    (parameters)
+    (none)
+    (block
+      (pass_statement))))

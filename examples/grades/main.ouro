@@ -1,0 +1,197 @@
+# A course gradebook. Ouro has no file I/O, so the student data is embedded
+# as text lines. Run it with
+#
+#     ouro run examples/grades/main.ouro
+
+
+DATA = [
+    "ada,92,88,95",
+    "bo,78,85,77",
+    "cy,100,97,99",
+    "di,65,70,58",
+    "jo,90,80",
+    "eli,45,52,60",
+    "fay,85,85,86",
+    "gus,90,90,90",
+    "kim,abc,80,70",
+    "hal,72,68,75",
+    "lee,95,101,90",
+    "ivy,88,91,87",
+    "max,70,80,90,100",
+    "tom,80,80,80",
+    "ned,50,-5,60",
+]
+
+LETTERS = ["A", "B", "C", "D", "F"]
+
+
+# `total` is the sum of the three scores. Letter grades and ranking use the
+# total, so rounding the printed average can't change them.
+record Student:
+    name: str
+    total: int
+
+
+enum ParseError:
+    WrongFieldCount(found: int)
+    NotANumber(text: str)
+    OutOfRange(score: int)
+
+
+def describe(error: ParseError) -> str:
+    match error:
+        case WrongFieldCount(found):
+            return f"expected a name and 3 scores, found {found} fields"
+        case NotANumber(text):
+            return f"score is not a whole number: '{text}'"
+        case OutOfRange(score):
+            return f"score {score} is not between 0 and 100"
+
+
+def parse_score(text: str) -> Result[int, ParseError]:
+    score = parse_int(strip(text)) except:
+        return Err(ParseError.NotANumber(text=text))
+    if score < 0 or score > 100:
+        return Err(ParseError.OutOfRange(score=score))
+    return Ok(score)
+
+
+def parse_student(line: str) -> Result[Student, ParseError]:
+    match split(line, ","):
+        case [name, a, b, c]:
+            first = parse_score(a) except e:
+                return Err(e)
+            second = parse_score(b) except e:
+                return Err(e)
+            third = parse_score(c) except e:
+                return Err(e)
+            return Ok(Student(name=name, total=first + second + third))
+        case fields:
+            return Err(ParseError.WrongFieldCount(found=len(fields)))
+
+
+# Parses every line, printing the bad ones and returning the good ones.
+def parse_all(lines: list[str], students: list[Student]) -> list[Student]:
+    match lines:
+        case []:
+            return students
+        case [line, *rest]:
+            match parse_student(line):
+                case Ok(student):
+                    return parse_all(rest, students + [student])
+                case Err(error):
+                    print(f"  {line:<18}{describe(error)}")
+                    return parse_all(rest, students)
+
+
+def average(s: Student) -> float:
+    return float(s.total) / 3.0
+
+
+def letter(total: int) -> str:
+    if total >= 270:
+        return "A"
+    if total >= 240:
+        return "B"
+    if total >= 210:
+        return "C"
+    if total >= 180:
+        return "D"
+    return "F"
+
+
+# True when `a` ranks above `b`: higher average, then name.
+def ranks_before(a: Student, b: Student) -> bool:
+    if a.total != b.total:
+        return a.total > b.total
+    return a.name < b.name
+
+
+# There is no sort, so ranking is an insertion sort.
+def insert(student: Student, ranked: list[Student]) -> list[Student]:
+    match ranked:
+        case []:
+            return [student]
+        case [first, *rest]:
+            if ranks_before(student, first):
+                return [student] + ranked
+            return [first] + insert(student, rest)
+
+
+def rank(students: list[Student], ranked: list[Student]) -> list[Student]:
+    match students:
+        case []:
+            return ranked
+        case [first, *rest]:
+            return rank(rest, insert(first, ranked))
+
+
+def last(ranked: list[Student]) -> Student:
+    match ranked:
+        case [only]:
+            return only
+        case [_, *rest]:
+            return last(rest)
+        case []:
+            return Student(name="", total=0)
+
+
+def count_letter(students: list[Student], wanted: str) -> int:
+    return len([s for s in students if letter(s.total) == wanted])
+
+
+def bar(wanted: str, students: list[Student]) -> str:
+    n = count_letter(students, wanted)
+    bars = "#" * n
+    return f"{wanted} | {bars:<6}{n:>2}"
+
+
+def student_row(s: Student) -> str:
+    return f"{s.name:<8}{average(s):>8.1f}  {letter(s.total)}"
+
+
+def ranking_row(place: int, s: Student) -> str:
+    return f"{place:>2}. {s.name:<8}{average(s):>6.1f}"
+
+
+def ranking_rows(ranked: list[Student], place: int) -> list[str]:
+    match ranked:
+        case []:
+            return []
+        case [first, *rest]:
+            return [ranking_row(place, first)] + ranking_rows(rest, place + 1)
+
+
+def statistics(students: list[Student], ranked: list[Student]) -> list[str]:
+    count = len(students)
+    mean = float(sum([s.total for s in students])) / float(3 * count)
+    match ranked:
+        case []:
+            return ["students: 0"]
+        case [best, *_]:
+            worst = last(ranked)
+            return [
+                f"students: {count}",
+                f"mean:     {mean:.1f}",
+                f"highest:  {average(best):.1f} ({best.name})",
+                f"lowest:   {average(worst):.1f} ({worst.name})",
+            ]
+
+
+def main() -> None:
+    print("malformed lines:")
+    students = parse_all(DATA, [])
+    ranked = rank(students, [])
+    print()
+    print(
+        join(
+            [f"{'name':<8}{'average':>8}  grade"] + [student_row(s) for s in students],
+            "\n",
+        ),
+    )
+    print()
+    print(join(statistics(students, ranked), "\n"))
+    print()
+    print(join([bar(l, students) for l in LETTERS], "\n"))
+    print()
+    print(join(["ranking:"] + ranking_rows(ranked, 1), "\n"))

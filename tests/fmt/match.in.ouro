@@ -1,0 +1,40 @@
+def f(c: Command, n: int, xs: list[int]) -> str:
+    match   c :   # the subject
+        # before the first case
+        case Move( 0,0 ):
+            return "stay"
+        case Move(dx = dx,dy=0)  if  dx>1:
+            return "right"   # trailing
+
+        case Paint(color='red', light=Red|Yellow) as  p:
+            return "warm"
+        case Stop():
+            # inside a body
+            return "stop"
+        # between cases
+        case (Num( 0x1f ),y)|(y,Num(0)):
+            return "t"
+        case (a,):
+            return "one"
+    match xs:
+        case []:
+            return "empty"
+        case [ first,*rest ]:
+            return "some"
+        case [*_]:
+            return "never"
+        # after the last case
+    match n:
+        case -1|- 2.50|1E3:
+            pass
+        case 'single' | "dq":
+            pass
+        case None | True | False:
+            pass
+        case ( 1 | 2 ):
+            pass
+        case [Point(x=0,y=y), *_] if y > 0:
+            pass
+        case _:
+            pass
+    return ""

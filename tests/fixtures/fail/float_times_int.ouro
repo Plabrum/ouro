@@ -1,0 +1,5 @@
+# `float * int` stays a type error (JC-018).
+def main() -> None:
+    x = 3.14159
+    n = 7
+    print(x * n)

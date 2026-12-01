@@ -1,0 +1,5 @@
+from nothing import helper
+
+
+def main() -> None:
+    print(helper(1))

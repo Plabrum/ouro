@@ -1,0 +1,102 @@
+================================================================================
+Record with fields, defaults, a property and a method
+================================================================================
+
+record Invoice implements Eq:
+    id: InvoiceId
+    note: str | None = None
+
+    property total(self) -> int:
+        return 0
+
+    def with_id(self, id: InvoiceId) -> Invoice:
+        return replace(self, id=id)
+
+--------------------------------------------------------------------------------
+
+(module
+  (record_definition
+    name: (type_identifier)
+    relation: (implements_clause
+      target: (type_identifier))
+    body: (record_body
+      (field_declaration
+        name: (identifier)
+        type: (type_identifier))
+      (field_declaration
+        name: (identifier)
+        type: (union_type
+          (type_identifier)
+          (none))
+        default: (none))
+      (property_definition
+        name: (identifier)
+        parameters: (parameters
+          (parameter
+            name: (identifier)))
+        return_type: (type_identifier)
+        body: (block
+          (return_statement
+            value: (integer))))
+      (function_definition
+        name: (identifier)
+        parameters: (parameters
+          (parameter
+            name: (identifier))
+          (parameter
+            name: (identifier)
+            type: (type_identifier)))
+        return_type: (type_identifier)
+        body: (block
+          (return_statement
+            value: (call
+              function: (identifier)
+              arguments: (argument_list
+                (identifier)
+                (keyword_argument
+                  name: (identifier)
+                  value: (identifier))))))))))
+
+================================================================================
+Newtypes and type aliases
+================================================================================
+
+newtype InvoiceId = str
+type MaybeName = str | None
+
+--------------------------------------------------------------------------------
+
+(module
+  (newtype_definition
+    name: (type_identifier)
+    value: (type_identifier))
+  (type_alias
+    name: (type_identifier)
+    value: (union_type
+      (type_identifier)
+      (none))))
+
+================================================================================
+Head words are names elsewhere
+================================================================================
+
+def f(type: int) -> int:
+    record = type
+    return record
+
+--------------------------------------------------------------------------------
+
+(module
+  (function_definition
+    name: (identifier)
+    parameters: (parameters
+      (parameter
+        name: (identifier)
+        type: (type_identifier)))
+    return_type: (type_identifier)
+    body: (block
+      (binding
+        name: (identifier)
+        value: (identifier))
+      (return_statement
+        value: (identifier)))))

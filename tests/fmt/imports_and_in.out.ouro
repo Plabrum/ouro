@@ -1,0 +1,16 @@
+from m import a, b, c
+from mmmmmmmmmmmmmmmmmmmmmmmmmmm import (
+    aaaaaaaaaaaaaaaaaaa,
+    bbbbbbbbbbbbbbbbbbbbbbb,
+    ccccccccccccccccccccc,
+    dddddddd,
+)
+from q import (
+    # first
+    x,  # why
+    y,
+)
+
+
+def f(xs: list[int]) -> bool:
+    return 1 if 3 in xs else 0 > 1 and 4 not in xs

@@ -1,0 +1,6 @@
+# A tuple's elements can't be read by index; take it apart with `match`.
+
+
+def main() -> None:
+    pair = ("rent", 1200)
+    print(pair[0])

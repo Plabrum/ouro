@@ -1,0 +1,6 @@
+def f(x: int) -> int | None:
+    return None
+
+def main() -> None:
+    f(2) except:
+        print("none")

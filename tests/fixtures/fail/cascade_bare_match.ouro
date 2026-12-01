@@ -1,0 +1,6 @@
+def f(x: int) -> int:
+    match
+        case 1:
+            return 1
+        case _:
+            return 2

@@ -1,0 +1,6 @@
+# A list's elements must have one type.
+
+
+def main() -> None:
+    row = [1, "two", 3]
+    print(len(row))

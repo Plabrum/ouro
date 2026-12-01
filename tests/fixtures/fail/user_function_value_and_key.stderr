@@ -1,0 +1,48 @@
+error: functions can't be used as values yet
+   --> tests/fixtures/fail/user_function_value_and_key.ouro:10:9
+    |
+ 10 |     f = helper
+    |         ^^^^^^
+    |
+    = note: `helper` is a function; call it with `helper(...)`
+
+error: functions can't be used as values yet
+   --> tests/fixtures/fail/user_function_value_and_key.ouro:12:17
+    |
+ 12 |     print(apply(helper))
+    |                 ^^^^^^
+    |
+    = note: `helper` is a function; call it with `helper(...)`
+
+error: `max(...)` doesn't take keyword arguments
+   --> tests/fixtures/fail/user_function_value_and_key.ouro:13:28
+    |
+ 13 |     print(max(["a", "bb"], key=len))
+    |                            ^^^
+    |
+    = note: to pick by a field, compute the field in a comprehension, e.g. `max([p.age for p in people])`, or write a short recursive function
+
+error: functions can't be used as values yet
+   --> tests/fixtures/fail/user_function_value_and_key.ouro:13:32
+    |
+ 13 |     print(max(["a", "bb"], key=len))
+    |                                ^^^
+    |
+    = note: `len` is a built-in function; call it with `len(...)`
+
+error: `min(...)` doesn't take keyword arguments
+   --> tests/fixtures/fail/user_function_value_and_key.ouro:14:26
+    |
+ 14 |     print(min("a", "bb", key=len))
+    |                          ^^^
+    |
+    = note: to pick by a field, compute the field in a comprehension, e.g. `min([p.age for p in people])`, or write a short recursive function
+
+error: functions can't be used as values yet
+   --> tests/fixtures/fail/user_function_value_and_key.ouro:14:30
+    |
+ 14 |     print(min("a", "bb", key=len))
+    |                              ^^^
+    |
+    = note: `len` is a built-in function; call it with `len(...)`
+

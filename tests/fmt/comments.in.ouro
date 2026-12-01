@@ -1,0 +1,57 @@
+#!/usr/bin/env ouro
+#no space after the hash is kept
+# A comment before the first declaration.
+def first(x: int) -> int:  # header comment
+    # leading comment of the first statement
+    y = x + 1  # end-of-line comment
+    # leading comment of the return
+
+    # after a blank line
+    return y
+    # trailing comment at the end of the body
+# a column-0 comment after a body belongs to the next declaration
+def second(flag: bool) -> int:
+    if flag:  # on the if header
+        # inside the if branch
+        a = 1
+        # end of the if branch
+    # before elif, at the if's level
+    elif not flag:  # on the elif header
+        a = 2
+    # before else
+    else:  # on the else header
+        # inside else
+        a = 3
+            # over-indented, end of else
+    return a
+def third() -> None:
+    print(
+        # before the first argument
+        1,  # after the first argument
+        2  # after the last argument, no comma
+        # before the closing bracket
+    )
+    print(  # right after the opening bracket
+        3)
+    print(4)  # after a whole call
+    x = (1  # inside parentheses
+        + 2)
+    y = (
+        1
+        # before an operator
+        + 2
+    )
+
+
+# between functions
+
+
+
+# another one, after many blank lines
+def fourth(
+    a: int,  # the first parameter
+    b: int,
+) -> int:
+    return a + b
+    # at the end of the last body
+# at the end of the file

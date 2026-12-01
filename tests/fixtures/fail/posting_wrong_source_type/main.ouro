@@ -1,0 +1,16 @@
+from domain import Invoice, Order
+from ledger import posting
+
+
+posting InvoiceRecognition(Invoice):
+    id = "invoice_recognition"
+
+    def lookup_key(invoice: Order):
+        return invoice.id
+
+    def entries(invoice):
+        return []
+
+
+def main() -> None:
+    print(InvoiceRecognition.id)

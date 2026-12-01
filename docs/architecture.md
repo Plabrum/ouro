@@ -1,0 +1,587 @@
+# Compiler Architecture
+
+This document describes how the Ouro compiler is built and how each language
+decision in `decisions.md` is lowered to Rust. `v0.md` and `v1.md` say *what*
+each milestone delivers. This document says *how*.
+
+v0 (core language and tooling) and v1 milestones 2–3 are specified in detail.
+v1 milestones 4–6 are sketched, because they depend on decisions that have
+deliberately been deferred. The tooling approach follows rust-analyzer and
+Astral's Ruff and ty (see `v0.md`).
+
+Several sections end with **Needs decision** callouts. These mark places where
+the lowering cannot be written down without a language decision that has not
+been made yet. They are collected again at the end of this document.
+
+## Goals and non-goals
+
+**Goals**
+
+- Every user-facing error comes from the Ouro compiler and points at Ouro
+  source. If rustc ever rejects generated code, that is a bug in Ouro, and it
+  is reported as an internal compiler error.
+- Generated Rust only has to be correct. It is not a public API and does not
+  need to be readable.
+- Each compiler stage can be tested on its own, without running later stages.
+- Runtime traps report an Ouro file and line, not a Rust location.
+
+**Non-goals for v0 and v1**
+
+- Incremental compilation or parallel compilation. The language server
+  rechecks the whole project on each change. Every stage is a pure function of
+  its inputs, so an incremental framework such as Salsa (used by
+  rust-analyzer and ty) can be added later.
+- Optimizing the generated code beyond what rustc does on its own.
+- Any user-visible Rust: no interop, no embedding.
+
+## Repository layout
+
+v0 uses one compiler crate and one runtime crate in a Cargo workspace.
+Split the compiler into more crates only when compile times or boundaries
+demand it.
+
+```
+Cargo.toml                 # workspace
+compiler/                  # crate `ouro` (binary + lib)
+  src/
+    main.rs                # CLI: check | fmt | lsp | run | build | emit
+    lib.rs                 # compile(project) -> Result<RustProject, Diagnostics>
+    span.rs                # FileId, Span, SourceMap
+    diag.rs                # Diagnostic, rendering
+    syntax/
+      lexer.rs             # tokens with INDENT/DEDENT
+      ast.rs               # untyped syntax tree, every node has a Span
+      parser.rs            # resilient recursive descent + precedence climbing
+    sema/
+      modules.rs           # file -> module graph, import resolution, cycles
+      resolve.rs           # names -> DefIds, scopes, visibility
+      types.rs             # Type representation, subtyping, substitution
+      check.rs             # bidirectional type checker, narrowing
+      exhaust.rs           # match exhaustiveness and reachability
+      contracts.rs         # contract conformance, `implements`, Eq derivation
+      desugar.rs           # posting -> module + descriptor, except, elif
+      ir.rs                # typed IR consumed by codegen
+    codegen/
+      rust.rs              # IR -> Rust source
+      project.rs           # writes the generated Cargo project
+    fmt/                   # formatter: AST + comments -> canonical source
+    lsp/                   # language server over stdio (shares everything above)
+runtime/                   # crate `ouro_rt`, linked into every program
+  src/lib.rs               # str/list/option helpers, traps, printing, Date
+editors/
+  tree-sitter-ouro/        # grammar.js, src/scanner.c (indentation), queries/
+    queries/               # highlights.scm, indents.scm, folds.scm
+  nvim/                    # documented Neovim setup
+tests/
+  fixtures/pass/*.ouro     # + .stdout: expected program output
+  fixtures/fail/*.ouro     # + .stderr: expected diagnostics (snapshot)
+```
+
+## Pipeline
+
+```
+source files
+  → lex          tokens + spans (INDENT/DEDENT, implicit line joining in brackets)
+  → parse        AST per file
+  → modules      module graph from the directory tree; import cycles rejected
+  → resolve      every name → DefId; visibility (`private`) enforced
+  → check        types for every expression; coercions and narrowing made explicit
+  → analyze      exhaustiveness, contract conformance, Eq derivation
+  → desugar      posting, except, elif, comprehensions → core IR
+  → codegen      typed IR → Rust source + Cargo project
+  → cargo build  (internal) → native binary
+```
+
+Each stage returns its output *and* a list of diagnostics, never one or the
+other. Every stage keeps going after an error, so a single run reports as many
+independent errors as possible, and the language server always has a tree to
+work with, even for half-typed code.
+
+## Spans and diagnostics
+
+- Every token, AST node, and IR node carries a `Span { file: FileId, start, end }`
+  with byte offsets. Line and column are computed only when a diagnostic is
+  rendered.
+- A diagnostic has a message, a primary span, optional secondary labels, and
+  notes. For example, "`Invoice` is not `Eq` because field `rule` is not `Eq`"
+  has its primary label on `implements Eq` and a secondary label on the
+  offending field.
+- Code produced by desugaring carries the span of the source it came from. An
+  error inside an expanded `posting` points at the `posting` declaration or
+  hook, as milestone 3 requires.
+- Rendering follows the rustc/Elm style: a header, `file:line:col`, the source
+  line, and a caret underline.
+
+## Lexer
+
+- Indentation produces `INDENT` and `DEDENT` tokens from a stack of indent
+  widths. Tabs used for indentation are an error. Blank lines and lines that
+  contain only a comment produce no tokens.
+- Newlines inside `()`, `[]`, and `{}` are ignored, as in Python.
+- String literals use `"` or `'` with Python escapes. An f-string is lexed into
+  literal pieces and embedded expression source with spans. The parser then
+  parses each embedded expression with a sub-lexer that starts at the right
+  offset, so diagnostics inside an f-string point at the correct column.
+- Keywords are lexed as their own tokens. Unsupported Python keywords (`while`,
+  `for`, `class`, `lambda`, `global`, ...) are reserved and produce guiding
+  errors. `+=` and the other augmented assignments are lexed specifically so
+  the parser can say "bindings are immutable".
+- Integer literals that do not fit in 64 bits are a lexer error.
+
+## Parser
+
+Recursive descent for declarations and statements, with precedence climbing
+for expressions. The parser is hand-written and **resilient**, following
+matklad's approach for rust-analyzer: it never stops at the first error.
+
+- **Recovery points:** when a statement fails to parse, the parser records an
+  error and skips ahead to the next line at the same or a lower indentation,
+  then carries on. A broken declaration header skips to the next top-level
+  declaration. Indentation makes these recovery points cheap and reliable.
+- **Error nodes:** the skipped region becomes an `Error` node with a span.
+  Later stages treat an `Error` node as "unknown type" and report nothing more
+  about it, so one typo does not cascade into many diagnostics.
+- **No incremental parsing.** Each change reparses the whole file, which is fast
+  enough.
+- **Comments** are not stored in the AST. The lexer keeps them in a side table
+  of tokens with spans, and the formatter attaches each comment to the nearest
+  node, as Ruff's formatter does.
+
+**Declarations share one header shape.** Supporting library-defined keywords
+later depends on this:
+
+```
+<head> Name[TypeParams](params) -> Type:      # def, property, posting, action
+<head> Name[TypeParams] <relation> Target:    # record ... implements Eq, module ... implements C
+<head> Name[TypeParams]:                      # record, enum, contract
+```
+
+In v0 and v1 the set of head words is fixed (`def`, `record`, `enum`,
+`contract`, `module`, `property`, `newtype`, `type`, `posting`). The AST
+nevertheless represents a declaration as a generic `Decl { head, name,
+type_params, params, ret, relation, body }`, so that a later library-defined
+form needs no new parser rule.
+
+**Expression precedence**, from lowest to highest:
+
+| Level | Operators |
+|---|---|
+| conditional | `a if c else b` |
+| or | `or` |
+| and | `and` |
+| not | `not` |
+| comparison | `== != < <= > >= is` (not chained) |
+| additive | `+ -` |
+| multiplicative | `* / // %` |
+| unary | `-` |
+| power | `**` (right-associative) |
+| postfix | call `f(...)`, field `x.f`, index `x[i]` |
+| atom | literal, name, `( )`, `[ ]` list or comprehension, f-string |
+
+**Statements:** binding (`x = e`, `x: T = e`), `return`, `if`/`elif`/`else`,
+`match`/`case`, an expression statement (calls only), `pass`, and the
+`except` binding (`x = e except err: block`).
+
+**Patterns** are parsed with their own small grammar:
+- a literal, `None`, `_`, or a lowercase binding;
+- a capitalized constructor, optionally with sub-patterns (`Circle(r)`,
+  `Rect(width=w)`, `Invoice(state=Draft)`);
+- a tuple, an or-pattern (`A | B`), `p as name`, and a guard (`if cond`).
+
+The capitalization rule is applied in the parser: a capitalized name in a
+pattern is always a constructor reference, and resolving which constructor it
+names happens later.
+
+## Modules and name resolution
+
+- The project root is the directory passed to the CLI. Each `.ouro` file is
+  a module, and its dotted path comes from its relative path
+  (`ledger/rules.ouro` becomes `ledger.rules`).
+- The module graph is built from imports. Cycles are reported with the full
+  cycle path. Modules are then checked in topological order.
+- Every declaration gets a `DefId`. Resolution maps every name use to a
+  `DefId` or a local binding. It also enforces:
+  - `private` declarations and fields are visible only inside their file;
+  - no binding may shadow a name that is already visible (current rule);
+  - capitalized pattern names must resolve to a constructor of the
+    scrutinee's type. That check is finished in `check`, because it needs the
+    scrutinee's type.
+- Built-in names (`print`, `len`, `sum`, `replace`, `Ok`, `Err`, `None`,
+  `Eq`, `Ord`, `Hash`, `list`, `tuple`, `Date`) live in an implicit prelude
+  module.
+- The no-shadowing check runs here: a new binding may not reuse any visible
+  name (a local, parameter, import, top-level name, or built-in). Sibling
+  branches are separate scopes, so each may bind the same name.
+
+## Types
+
+```rust
+enum Type {
+    Int, Float, Bool, Str, None,
+    Optional(Box<Type>),                 // T | None; never nested (constructor flattens)
+    List(Box<Type>),
+    Tuple(Vec<Type>),
+    Named(DefId, Vec<Type>),             // record, enum, newtype, contract value
+    Param(TypeParamId),                  // generic parameter inside a definition
+}
+```
+
+- `Optional` is built through a constructor that flattens: `optional(Optional(t))`
+  returns `Optional(t)`, and `optional(None)` returns `None`. A nested optional
+  therefore cannot exist.
+- Aliases (`type X = ...`) are expanded during resolution and never appear in
+  `Type`.
+- A newtype is `Named(def)`, and its definition records its parent: either
+  another newtype or a base type.
+- **Flattening and generics.** When a generic `T` is instantiated with an
+  optional type, `T | None` still flattens, so `first[int | None]` returns
+  `int | None`. In the generated Rust, the same function produces
+  `Option<Option<i64>>`. The checker records each such instantiation, and
+  codegen inserts a `.flatten()` at the call site, so values stay single-level
+  outside generic bodies.
+
+### Subtyping
+
+The checker has exactly one subtyping relation, `S <: T`:
+- reflexivity;
+- `T <: T | None`;
+- a newtype is **never** a subtype of its base type: `InvoiceId` to `str`
+  requires an explicit `.value` (newtype hierarchies are deferred);
+- `list`, `Optional`, and `tuple` are covariant. This is safe because they are
+  immutable.
+
+Every place where `S <: T` is used with `S ≠ T` becomes an explicit `Coerce`
+node in the IR. Because newtypes erase to their base type (see Lowering), most
+coercions generate no code at all. The only coercion that generates code is
+wrapping a value into an `Option` (`Some(...)`). Explicit conversions such as
+`InvoiceId("inv-1")` and `id.value` also generate no code.
+
+### Checking strategy
+
+The checker is bidirectional:
+- **Check mode** pushes an expected type down. It is used for function
+  arguments, annotated bindings, `return` values, record fields, and list
+  elements when the expected element type is known.
+- **Synthesize mode** computes a type bottom-up, for unannotated bindings and
+  operands.
+
+Local inference never crosses a function boundary, because signatures are
+always annotated. The exception is `posting` hooks: their signatures are copied
+from the contract before the body is checked. Any annotation the author does
+write is checked against the contract's signature.
+
+An empty list literal is checked against its expected type. With no expected
+type, it is an error that asks for an annotation. This is also what gives
+`sum([])` its `0` or `0.0`.
+
+**Generic calls** infer type arguments by unification on exact types. Distinct
+types are preserved, so in `same[T](a: T, b: T)`, passing an `InvoiceId` and
+an `OrderId` is an error that names both types.
+
+### Narrowing
+
+The checker tracks, for each block, a map from *narrowable paths* to a
+narrowed type. A narrowable path is a local or a path through *stored* fields,
+such as `invoice.state`. A path that goes through a computed property is never
+narrowable, because each access recomputes it.
+- `if x is None: <exits>` narrows `x` to `T` for the rest of the block.
+- `if x is not None:` narrows `x` inside the branch.
+- `case` arms narrow the scrutinee path inside the arm.
+
+Everything in Ouro is immutable, so a narrowed path stays valid until the end
+of its scope. No invalidation analysis is needed. In the IR, a narrowed use
+becomes an `Unwrap` node whose correctness the checker has proved, so the
+generated `unwrap` can never fail.
+
+## Analyses after type checking
+
+- **Return paths:** a function that returns a value must `return` on every
+  path, while a `-> None` function may reach its end. A statement after one
+  that always returns, such as a `match` in which every arm returns, is an
+  unreachable-code error.
+- **Discards:** an expression statement whose type is not `None` is an error
+  unless it is written `_ = f()`.
+- **Exhaustiveness and reachability** use Maranget's usefulness algorithm over
+  constructors, `None`, literals, tuples, and list patterns (`[]` and
+  `[first, *rest]`). A missing case is an error that
+  lists an example value that is not covered. An unreachable arm is an error
+  on that arm. Guards count as possibly failing.
+- **Contract conformance:** every required hook and constant is present, every
+  signature matches the contract after substituting type arguments, and no
+  extra hook is declared that the contract does not have. Errors point at the
+  implementation's declaration, or at the specific hook.
+- **`Eq` derivation:** `implements Eq` on a record or enum requires every
+  field type to be `Eq`. For a generic record, `Eq` is recorded as conditional
+  on its parameters. Any use of `==` checks `Eq` on the operand type. `float`
+  is not `Eq`, so a record that has a `float` field cannot implement `Eq`.
+
+## Desugaring into the core IR
+
+| Surface form | Core IR |
+|---|---|
+| `elif` chains | nested `If` |
+| `x = e except err: block` | `Let x = Match e { Ok(v) => v, Err(err) => block }`, where the block is checked to diverge |
+| `x = e except: block` on `T \| None` | the same, with `Some(v)` and `None` arms |
+| list comprehension | `Comprehension { clauses: [For \| If], map }`, a single IR node so codegen can emit an iterator chain. Several `for` clauses become `flat_map` |
+| `xs + ys` on lists | `ListConcat` |
+| `return f(...)` where `f` is the current function | `TailCall(args)` |
+| `posting X(Source): ...` | a `module X implements <contract>[Source]`, where `<contract>` is the contract the imported `posting` form identifies, plus a generated `X.descriptor` (see Contracts) |
+| `property p(self) -> T` | a method that takes no arguments, and field-access syntax that resolves to a call |
+| `replace(r, f=v)` | a `RecordUpdate` node. Resolution has already rejected private fields at this point |
+
+## Lowering to Rust
+
+### Values
+
+All Ouro values are immutable, so sharing is always safe. Values that are not
+primitives are reference-counted, and a "copy" is just a reference-count
+increment.
+
+| Ouro | Rust |
+|---|---|
+| `int` | `i64` |
+| `float` | `f64` |
+| `bool` | `bool` |
+| `str` | `Rc<str>` |
+| `None` (as a type) | `()` |
+| `T \| None` | `Option<T>` |
+| `list[T]` | `ouro_rt::List<T>`, wrapping `Rc<[T]>` |
+| `tuple[A, B]` | `(A, B)` |
+| record `R` | `#[derive(Clone)] struct R(Rc<RData>)` |
+| enum `E` | `#[derive(Clone)] enum E { V { f: T }, ... }`, with recursive payloads in `Rc` |
+| newtype `N = Base` | erased to `Base` |
+
+- Every generated function takes its arguments by value and clones as needed.
+  Clones are cheap: an `Rc` increment or a copy of a primitive.
+- **Newtypes are erased.** The distinction between types exists only in the
+  checker. As a result, upcasts and covariant list coercions cost nothing,
+  with no list mapping and no unsafe code. The trade-off is that generated Rust
+  cannot tell `InvoiceId` apart from `OrderId`, which is fine because Rust is
+  never the user-facing checker.
+- `list` is backed by `Rc<[T]>` for now. Building a new list copies it,
+  which is acceptable at ledger scale. A persistent vector can replace it
+  later without changing the language.
+- `list[T]`, `T | None`, and tuples are `Eq` when their elements are. This
+  maps directly onto Rust's conditional `PartialEq` for `Rc<[T]>`, `Option<T>`,
+  and tuples. Generated Rust derives `PartialEq` on user types only when the
+  Ouro type `implements Eq`.
+- `float` lowers to `f64`. Because `float` is not `Eq`, the checker never
+  emits a `==` on it, whatever the outcome of the open question about float
+  comparison.
+
+### Functions and control flow
+
+- `def f(a: A) -> R` becomes `fn f(a: A) -> R`. Names are mangled only to
+  avoid Rust keywords (`r#type`) and runtime-reserved prefixes.
+- `if` and `match` are Rust statements, and every `return` is an explicit
+  Rust `return`.
+- **Tail calls:** a function that contains a `TailCall` is wrapped in
+  `loop { ... }`, and its parameters become `mut` in the generated code.
+  A tail call evaluates every argument into temporaries, assigns them to the
+  parameters, then `continue`s. This is the only place generated code
+  mutates anything.
+- `match` on an Ouro enum becomes a Rust `match`. The Ouro checker has
+  already proved exhaustiveness. A wildcard arm is still emitted where needed,
+  so rustc does not have to repeat the proof for literal patterns.
+- A comprehension becomes
+  `xs.iter().filter(|x| ...).map(|x| ...).collect::<List<_>>()`. Closures appear
+  only in generated code here, not as Ouro values.
+- `print(a, b)` becomes `ouro_rt::print(&[&a as &dyn Display, ...])`, using
+  Python-style formatting: `True`/`False`, `1.0`, `None`.
+
+### Arithmetic and traps
+
+- `+`, `-`, `*`, and `**` on `int` call `ouro_rt` helpers that use Rust's
+  checked arithmetic and trap on overflow. `//` and `%` use floor-semantics
+  helpers that trap on a zero divisor.
+- **Every trapping helper receives a static source location** (`&'static
+  Loc { file, line, col }`) generated from the Ouro span. A trap prints
+  `runtime error: integer overflow at ledger/rules.ouro:14:12` and exits with
+  a nonzero status. This satisfies "never point at Rust" for runtime failures,
+  not only for compile errors.
+- Stack exhaustion is the one runtime failure that cannot report an Ouro
+  location for now. The generated `main` runs the program on a thread with
+  a large stack, which makes this failure rare. Tail calls never use stack.
+
+### Records and methods
+
+- `record R` becomes `struct R(Rc<RData>)` with `struct RData { fields }`.
+  Field access `r.f` becomes `r.0.f.clone()`.
+- Construction is only ever generated with named fields, because the checker
+  has already matched keyword arguments to fields and filled in defaults.
+- Methods and properties become `impl R { fn m(self_: &R, ...) }`.
+  `inv.m()` and `Invoice.m(inv)` lower to the same call.
+- `replace(r, f=v)` becomes a struct literal that clones every field except
+  the replaced ones.
+- `implements Eq` adds `#[derive(PartialEq)]` to `RData`, which gives value
+  equality. For generic records it adds `impl<T: PartialEq> PartialEq`, which
+  gives conditional equality.
+- A private field restricts construction, `replace`, and patterns outside its
+  file. This is enforced in `resolve`. Codegen does not change.
+
+### Enums and `T | None`
+
+- An Ouro enum becomes a Rust enum with struct-like variants. Recursive payload
+  fields are wrapped in `Rc`.
+- Enum values (`enum Account(str)`) generate `value()` and
+  `from_value(&str) -> Option<Account>` as an `impl` with a `match`.
+- `T | None` becomes `Option<T>`. Because the checker flattens optionals,
+  codegen never sees `Option<Option<T>>`. An `is None` test becomes
+  `.is_none()`, and a narrowed use becomes `.unwrap()`, which the checker has
+  proved safe.
+
+### Contracts and implementations
+
+A contract implementation has to be a *value*, so it can be passed to
+`diff(rule, ...)` and stored in catalogs. That rules out a Rust trait with
+static functions, because those cannot be passed around as values. Instead:
+
+- `contract C[T]` becomes a **struct of function pointers and constants**:
+
+  ```rust
+  #[derive(Clone)]
+  struct PostingRule<Source> {
+      id: Rc<str>,
+      lookup_key: fn(&PostingRule<Source>, Source) -> Rc<str>,
+      entries: fn(&PostingRule<Source>, Source) -> List<Entry>,
+  }
+  ```
+
+  Every hook pointer receives the struct itself as its first argument. Only
+  default hooks use it, but a uniform signature keeps dispatch simple.
+- `module X implements C[Invoice]` becomes free functions
+  `X__lookup_key`, `X__entries`, and so on, plus one value:
+
+  ```rust
+  fn X() -> PostingRule<Invoice> { PostingRule { id: "...".into(), lookup_key: X__lookup_key, ... } }
+  ```
+
+  `X.entries(inv)` called directly lowers to `X__entries(&X(), inv)`. Passing
+  `X` as a value lowers to `X()`.
+- A **default hook** (one with a body in the contract) becomes a generic
+  function `C__hook<T>(this: &C<T>, ...)`. Implementations that do not override
+  it use that function's pointer. Inside the default's body,
+  `Self.other_hook(args)` lowers to `(this.other_hook)(this, args)`, and
+  `Self.id` lowers to `this.id.clone()`. That is how a default reaches the
+  current implementation.
+- **Bounds** (`[T: Eq]`) become Rust bounds (`T: PartialEq + Clone`). Every
+  generic parameter also gets `Clone`, because generated code clones freely.
+- Contract values are never `Eq`. The checker rejects `==` on them, so no
+  `PartialEq` is generated.
+
+### `posting` and descriptors (milestone 3)
+
+- **Finding the contract.** For v1 the compiler simply knows that
+  `posting` (imported from `ledger`) checks against the `PostingRule` contract
+  declared in `ledger`. The contract itself is ordinary Ouro source. This
+  hard-coded link goes away when libraries can define their own forms.
+- `posting X(Source):` desugars to `module X implements <Contract>[Source]`.
+  Hook signatures are taken from the contract, `id` is required, and any
+  annotations the author wrote are checked against the contract.
+- **One catalog per source type.** `PostingDescriptor[S]` and
+  `PostingCatalog[S]` are ordinary Ouro records in the `ledger` platform code:
+
+  ```python
+  record PostingDescriptor[S]:
+      id: str
+      rule: PostingRule[S]
+
+  record PostingCatalog[S]:
+      private descriptors: list[PostingDescriptor[S]]
+      # build(...) checks for duplicate ids; lookup, iteration, and dispatch are methods
+  ```
+
+  `X.descriptor` is a generated top-level value,
+  `PostingDescriptor(id=X.id, rule=X)`. No type erasure is needed, because
+  every entry in a catalog has the same source type.
+- **Duplicate IDs** are detected by the catalog's build function at runtime,
+  in ordinary Ouro code. A compile-time diagnostic for a literal list is a later
+  analysis pass.
+- **App isolation** follows from catalogs being plain values. Two app values
+  hold two catalogs, and nothing global is mutated, so the pass condition's
+  isolation test has nothing to defeat it.
+
+### Top-level declarations
+
+Immutable top-level bindings, such as `rules = PostingCatalog(...)`, become
+lazily initialized statics (`std::sync::LazyLock` or a `thread_local!`
+`OnceCell`, because `Rc` is not `Sync`). They are evaluated on first use. An
+initializer that refers to itself is rejected by the dependency check in
+`resolve`.
+
+## The generated Cargo project
+
+```
+<project>/.ouro/build/
+  Cargo.toml          # depends on ouro_rt (path dependency to the runtime shipped with the compiler)
+  src/main.rs         # mod declarations + main that calls the Ouro entry point
+  src/m_ledger_rules.rs
+  src/m_domain_invoices.rs
+```
+
+- Each Ouro module becomes one Rust module, all in one crate. Visibility is
+  already enforced by Ouro, so everything is generated as `pub(crate)`.
+- The release profile sets `panic = "abort"` and keeps overflow checks off,
+  because the runtime helpers check overflow explicitly with locations.
+- The build directory is reused between runs, so Cargo's own incremental cache
+  makes rebuilds fast.
+- If `cargo build` fails, the compiler reports an internal compiler error with
+  the rustc output attached, and never shows that output as a user
+  diagnostic.
+
+## CLI
+
+| Command | Behavior |
+|---|---|
+| `ouro run <dir\|file>` | compile, build, and run; forward the exit code |
+| `ouro build <dir\|file> [-o out]` | compile and build a binary |
+| `ouro check <dir\|file>` | stop after analysis; print diagnostics and warnings |
+| `ouro fmt <dir\|file>` | format in place, with no options; `--check` only reports |
+| `ouro lsp` | language server over stdio: diagnostics, formatting, hover, go-to-definition |
+| `ouro emit <dir\|file>` | print the generated Rust (for compiler debugging) |
+
+## Testing strategy
+
+- **Unit tests per stage:** lexer token streams, parser AST snapshots, checker
+  cases, and exhaustiveness cases.
+- **Fixtures** exercise the real entry point, as `v0.md` and `v1.md` require:
+  - `tests/fixtures/pass/name.ouro` is built and run, and its stdout is
+    compared against `name.stdout`;
+  - `tests/fixtures/fail/name.ouro` is checked, and its rendered diagnostics
+    are compared against `name.stderr`. That includes file, line, column, and
+    message, so diagnostic regressions are caught.
+- Every fixture is also run through the formatter: the output must be
+  unchanged by a second run (idempotence), and every comment must survive.
+- **Parser parity:** every passing fixture must parse with the tree-sitter
+  grammar with no error nodes. This keeps the editor grammar in step with the
+  compiler without generating one from the other.
+- Every pass condition in `v0.md` and `v1.md` maps to at least one named
+  fixture.
+
+## Milestones 4–6 (sketch)
+
+- **Milestone 4, ledger demo:** pure Ouro, as the decisions log proposes. The
+  ledger is a record holding a `list[PostedEntry]`. `diff` returns an
+  adjustment value, and committing it returns a new ledger. This needs no new
+  compiler features beyond milestone 3. `Date` comes from the standard library
+  with checked construction and `Eq`. The closed-period policy compares dates,
+  so it will also need `Ord` (see below).
+- **Milestone 5, actions:** `action` lowers like `posting`: a typed function
+  plus a generated adapter `fn(&Json) -> Result<Json, DispatchError>`. Codecs
+  are generated from record and enum definitions into `ouro_rt` JSON values.
+  The HTTP endpoint and JSON live in the runtime and stdlib, but their Ouro
+  surface is an open question in `decisions.md`.
+- **Milestone 6, async:** `async def` lowers to a Rust `async fn`, and `await`
+  to `.await`. The runtime drives it on a single-threaded executor, which
+  keeps `Rc` valid. Multicore support would force `Rc` to become `Arc`. That
+  is a codegen-wide change, but the language surface does not change.
+
+## Needs decision (collected)
+
+The questions this document raised earlier are resolved in `decisions.md`.
+These are the ones that remain:
+
+1. **`Date` ordering.** Milestone 4's closed-period policy needs `Ord` on
+   `Date`.
+2. **What happens when a catalog is built with a duplicate rule ID:** a
+   `Result` the caller handles, or a crash at startup.

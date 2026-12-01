@@ -1,0 +1,15 @@
+# modules
+import   a.b
+from c.d import  x,y
+
+
+
+def f()->None:
+    pass
+private K:int=1
+private record R:
+    private a:int
+    b:str
+private def g()->None:
+    pass
+Z=2

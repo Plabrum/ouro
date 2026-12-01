@@ -1,0 +1,152 @@
+# A monthly payroll run for March 2026. Ouro has no file I/O, so the roster
+# is embedded. Run it with
+#
+#     ouro run examples/payroll/main.ouro
+
+from cents import Cents, add, dollars, sub, total
+from deductions import (
+    Deduction,
+    DeductionCatalog,
+    build_catalog,
+    deduct,
+    rule_ids,
+    total_deductions,
+)
+from model import Pay, Period, Row, Skipped, gross_for, load
+from rules import Health, IncomeTax, Pension
+
+
+def hire(name: str, year: int, month: int, day: int, pay: Pay) -> Row:
+    return Row(name=name, year=year, month=month, day=day, pay=pay)
+
+
+ROSTER = [
+    hire("Ada", 2024, 1, 15, Pay.Salary(Cents(7800000))),
+    hire("Bo", 2025, 6, 2, Pay.Hourly(Cents(2250), 45)),
+    hire("Cy", 2026, 3, 12, Pay.Salary(Cents(5400000))),
+    hire("Di", 2026, 3, 23, Pay.Hourly(Cents(1800), 30)),
+    hire("Eli", 2026, 4, 1, Pay.Salary(Cents(6000000))),
+    hire("Fay", 2026, 3, 31, Pay.Hourly(Cents(3000), 40)),
+    hire("Gus", 2026, 2, 30, Pay.Salary(Cents(4800000))),
+    hire("Hal", 2023, 9, 4, Pay.Hourly(Cents(1500), 20)),
+]
+
+
+record Payslip:
+    name: str
+    pay: Pay
+    gross: Cents
+    deductions: list[Deduction]
+    net: Cents
+
+
+record Run:
+    slips: list[Payslip]
+    skipped: list[Skipped]
+
+
+def pay_kind(pay: Pay) -> str:
+    match pay:
+        case Salary(_):
+            return "salaried"
+        case Hourly(_, hours):
+            return f"hourly, {hours} h/week"
+
+
+def skip_text(s: Skipped) -> str:
+    match s.reason:
+        case BadDate(y, m, d):
+            return f"{s.name}: start date {y}-{m:02}-{d:02} does not exist"
+        case NotStarted(on):
+            return f"{s.name}: starts {on}, after the pay period"
+
+
+def payslip(
+    catalog: DeductionCatalog,
+    p: Period,
+    start: Date,
+    end: Date,
+    entry: Row,
+) -> Result[Payslip, Skipped]:
+    emp = load(entry) except err:
+        return Err(err)
+    gross = gross_for(p, emp, start, end) except err:
+        return Err(err)
+    ds = deduct(catalog, gross)
+    return Ok(
+        Payslip(
+            name=emp.name,
+            pay=emp.pay,
+            gross=gross,
+            deductions=ds,
+            net=sub(gross, total_deductions(ds)),
+        ),
+    )
+
+
+def partition(results: list[Result[Payslip, Skipped]], acc: Run) -> Run:
+    match results:
+        case []:
+            return acc
+        case [first, *rest]:
+            match first:
+                case Ok(slip):
+                    return partition(rest, replace(acc, slips=acc.slips + [slip]))
+                case Err(skip):
+                    return partition(rest, replace(acc, skipped=acc.skipped + [skip]))
+
+
+def line(label: str, c: Cents) -> str:
+    return f"  {label:<12}{dollars(c):>12}"
+
+
+def show_slip(s: Payslip) -> str:
+    head = f"{s.name} ({pay_kind(s.pay)})"
+    body = [line(d.id, d.amount) for d in s.deductions]
+    return join([head, line("gross", s.gross)] + body + [line("net", s.net)], "\n")
+
+
+def rule_total(slips: list[Payslip], id: str) -> Cents:
+    return total([d.amount for s in slips for d in s.deductions if d.id == id])
+
+
+def show_totals(catalog: DeductionCatalog, slips: list[Payslip]) -> str:
+    head = f"Totals ({len(slips)} employees)"
+    body = [line(id, rule_total(slips, id)) for id in rule_ids(catalog)]
+    gross = line("gross", total([s.gross for s in slips]))
+    return join(
+        [head, gross] + body + [line("net", total([s.net for s in slips]))],
+        "\n",
+    )
+
+
+def main() -> None:
+    match build_catalog([Pension, IncomeTax, Pension]):
+        case Ok(_):
+            print("catalog built")
+        case Err(dup):
+            print(f"rejected catalog: duplicate rule id {dup.id}")
+
+    catalog = build_catalog([Pension, IncomeTax, Health]) except err:
+        print(f"unexpected duplicate: {err.id}")
+        return
+
+    first = Date.of(2026, 3, 1)
+    last = Date.of(2026, 3, 31)
+    if first is None or last is None:
+        print("bad period")
+        return
+    period = Period(year=2026, month=3, days=31)
+
+    run = partition(
+        [payslip(catalog, period, first, last, r) for r in ROSTER],
+        Run(slips=[], skipped=[]),
+    )
+    print(f"Payroll for 2026-03, deductions: {join(rule_ids(catalog), ', ')}")
+    print()
+    print(join([show_slip(s) for s in run.slips], "\n\n"))
+    print()
+    print(show_totals(catalog, run.slips))
+    print()
+    print("Skipped:")
+    print(join([f"  {skip_text(s)}" for s in run.skipped], "\n"))

@@ -1,0 +1,27 @@
+from ledger import posting, Entry
+import domain.invoices
+LIMIT = 10
+private RATE: int = 3
+
+
+contract Greeter[T]:
+    id: str
+
+    def name(subject: T) -> str
+
+    def greeting(subject: T) -> str:
+        return Self.name(subject)
+
+
+module Friendly implements Greeter[Person]:
+    id = "friendly"
+
+    def name(subject: Person) -> str:
+        return subject.first
+
+
+posting Rule(Invoice):
+    id = "rule"
+
+    def entries(invoice):
+        return []

@@ -1,0 +1,23 @@
+; Fold function, record, enum, match and case and property bodies, if/elif/else chains, and
+; multi-line brackets.
+[
+  (function_definition)
+  (record_definition)
+  (enum_definition)
+  (contract_definition)
+  (module_definition)
+  (posting_definition)
+  (match_statement)
+  (case_clause)
+  (except_clause)
+  (property_definition)
+  (if_statement)
+  (elif_clause)
+  (else_clause)
+  (parameters)
+  (argument_list)
+  (import_from_statement)
+  (list)
+  (tuple)
+  (list_comprehension)
+] @fold

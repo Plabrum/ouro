@@ -1,0 +1,4 @@
+# `=` alignment is not in the subset.
+def main() -> None:
+    n = -5
+    print(f"{n:=8}")

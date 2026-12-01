@@ -1,0 +1,129 @@
+# An order workflow with a pricing catalog. Run it with
+#
+#     ouro run examples/orders/main.ouro
+
+from model import (
+    Line,
+    Order,
+    OrderState,
+    OrderId,
+    Sku,
+    TransitionError,
+    cancel,
+    describe_error,
+    item_count,
+    ship,
+    state_name,
+    submit,
+    subtotal_cents,
+)
+from pricing import PricingCatalog, Quote, build_catalog, price, rule_ids
+from rules import BulkDiscount, Coupon, ShippingFee
+
+
+def money(cents: int) -> str:
+    sign = "-" if cents < 0 else ""
+    c = cents if cents >= 0 else 0 - cents
+    return f"{sign}${c // 100}.{c % 100:02}"
+
+
+def join_with(parts: list[str], sep: str) -> str:
+    match parts:
+        case []:
+            return ""
+        case [only]:
+            return only
+        case [first, *rest]:
+            return first + sep + join_with(rest, sep)
+
+
+def show_quote(quote: Quote) -> None:
+    print(f"  subtotal {money(quote.subtotal)}")
+    if len(quote.applied) > 0:
+        print(join_with([f"    {a.id}: {money(a.delta)}" for a in quote.applied], "\n"))
+    print(f"  total    {money(quote.total)}")
+
+
+def new_order(id: int, lines: list[Line], coupon: str | None) -> Order:
+    return Order(id=OrderId(id), lines=lines, coupon=coupon, state=OrderState.Draft)
+
+
+# Run one transition; on failure say why and keep the old order.
+def step(order: Order, label: str, result: Result[Order, TransitionError]) -> Order:
+    next = result except err:
+        print(f"  {label}: refused, {describe_error(err)}")
+        return order
+    print(f"  {label}: now {state_name(next.state)}")
+    return next
+
+
+def run_order(catalog: PricingCatalog, order: Order, ship_on: Date) -> None:
+    print(
+        f"order {order.id.value}: {item_count(order)} items, {state_name(order.state)}",
+    )
+    placed = step(order, "submit", submit(order))
+    match placed.state:
+        case Submitted:
+            show_quote(price(catalog, placed, subtotal_cents(placed)))
+        case _:
+            print("  not priced until submitted")
+    shipped = step(placed, "ship", ship(placed, ship_on))
+    _ = step(shipped, "cancel", cancel(shipped, "changed my mind"))
+
+
+def main() -> None:
+    day = Date.of(2026, 3, 9)
+    if day is None:
+        print("bad date")
+        return
+
+    # The app builds its catalog explicitly. A duplicate id is a typed error
+    # where the catalog is built; importing the rules registered nothing.
+    match build_catalog([BulkDiscount, Coupon, BulkDiscount]):
+        case Ok(_):
+            print("catalog built")
+        case Err(dup):
+            print(f"rejected catalog: duplicate rule id {dup.id}")
+
+    catalog = build_catalog([BulkDiscount, Coupon, ShippingFee]) except err:
+        print(f"unexpected duplicate: {err.id}")
+        return
+    print(f"rules, in order: {join_with(rule_ids(catalog), ', ')}")
+
+    mug = Sku("MUG-01")
+    poster = Sku("POSTER-A2")
+    sticker = Sku("STICKER")
+
+    print()
+    run_order(
+        catalog,
+        new_order(
+            1001,
+            [
+                Line(sku=mug, quantity=2, unit_cents=1200),
+                Line(sku=poster, quantity=1, unit_cents=1850),
+            ],
+            None,
+        ),
+        day,
+    )
+    print()
+    run_order(
+        catalog,
+        new_order(1002, [Line(sku=sticker, quantity=12, unit_cents=300)], "SAVE5"),
+        day,
+    )
+    print()
+    run_order(
+        catalog,
+        new_order(1003, [Line(sku=poster, quantity=3, unit_cents=2500)], None),
+        day,
+    )
+    print()
+    run_order(catalog, new_order(1004, [], None), day)
+    print()
+    print("order 1005: cancelled while still a draft")
+    draft = new_order(1005, [Line(sku=mug, quantity=1, unit_cents=1200)], None)
+    cancelled = step(draft, "cancel", cancel(draft, "out of stock"))
+    _ = step(cancelled, "ship", ship(cancelled, day))
+    _ = step(cancelled, "cancel", cancel(cancelled, "again"))

@@ -1,0 +1,8 @@
+error: can't tell what type `E` is in this use of `Ok`
+  --> tests/fixtures/fail/generic_cannot_infer.ouro:5:9
+   |
+ 5 |     _ = Ok(1)
+   |         ^^^^^ nothing here determines `E`
+   |
+   = note: give the result a type from its context, as in `x: Result[int, str] = ...`, or return it from a function that declares its type
+

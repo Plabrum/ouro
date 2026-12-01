@@ -1,0 +1,8 @@
+enum Light:
+    Red
+    Green
+
+
+def main() -> None:
+    a = Light.Red
+    print(a == Light.Green)

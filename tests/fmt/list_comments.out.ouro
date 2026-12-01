@@ -1,0 +1,12 @@
+def main() -> None:
+    xs = [
+        1,  # one
+        # before two
+        2,
+    ]
+    ys = [
+        x
+        for x in xs  # source
+        if x > 1
+    ]
+    print(xs, ys)

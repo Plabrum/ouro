@@ -1,0 +1,11 @@
+def f(a: int) -> Result[int, str]:
+    first = divide( a,1 )   except   err :
+        return Err(describe(err))
+    second: int = divide(first, 2) except _:
+        # ignore it
+        return Err("two")
+    third = lookup(a) except: return None
+    fourth = lookup(a)    except  :    return  None   # trailing
+    fifth = lookup(a) except:
+        return None
+    return Ok(first + second)

@@ -1,0 +1,5 @@
+# The prelude: names that are in scope in every Ouro file.
+
+enum Result[T, E]:
+    Ok(value: T)
+    Err(error: E)

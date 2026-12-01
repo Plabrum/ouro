@@ -1,0 +1,9 @@
+def main() -> None:
+    # c1
+    items = [1000000, 2000000, 3000000, 4000000, 5000000, 6000000, 7000000, 8000000, 9000000]
+    pairs = [(first_name, second_name) for first_name in range(100) for second_name in range(100) if first_name < second_name]
+    t = ("aaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "cccccccccccccccccccccccccc", 1)
+    small = [ 1,2 , 3 ]
+    e = [  ]
+    k = [x for x in items if x > 1]
+    print(len(items), pairs, t, small, e, k)

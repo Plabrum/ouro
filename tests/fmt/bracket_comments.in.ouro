@@ -1,0 +1,14 @@
+def swap[
+    # first
+    A,
+    B,
+](p: int) -> int:
+    match p:
+        case Move(
+            # why
+            0,
+            0,  # zero
+        ):
+            return 1
+        case _:
+            return 2

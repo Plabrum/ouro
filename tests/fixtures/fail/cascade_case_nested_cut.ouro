@@ -1,0 +1,15 @@
+enum Expr:
+    Num(value: int)
+    Neg(inner: Expr)
+    Add(left: Expr, right: Expr)
+
+def total(e: Expr) -> Result[int, str]:
+    match e:
+        case Num(value):
+            return Ok(value)
+        case Add(Neg(inner), other
+            a = total(inner) except err:
+                return Err(err)
+            b = total(other) except err:
+                return Err(err)
+            return Ok(b - a)

@@ -1,0 +1,36 @@
+# Enums, generics and comments.
+enum Shape implements Eq:
+    # A round one.
+    Circle(radius: int)  # trailing
+    Rect(width: int, height: int)
+
+    # Spaced out.
+    Empty
+    Nothing()
+    # Last comment, kept inside.
+
+
+enum Tree[T]:
+    Leaf
+    Node(left: Tree[T], value: T, right: Tree[T])
+
+
+enum Wide:
+    Very(
+        first_field_name: int,
+        second_field_name: str,
+        third_field_name: float,
+        fourth: bool,
+    )
+
+
+record Page[T, U: Eq] implements Eq:
+    items: list[T]
+
+
+def contains[T: Eq](xs: list[T], x: T) -> bool:
+    return False
+
+
+def swap[A, B](p: Pair[A, B]) -> Pair[B, A]:
+    return Pair(first=p.second, second=p.first)

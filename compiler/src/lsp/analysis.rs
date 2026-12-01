@@ -1,0 +1,258 @@
+//! What the server computes from a document's text: diagnostics,
+//! formatting edits, hover and definitions, as LSP JSON. All are pure
+//! functions of the text.
+
+use serde_json::{json, Value};
+
+use crate::diag::{Diagnostic, Severity};
+use crate::span::{SourceMap, Span};
+
+/// Check `text` (the document at `uri`) and return its diagnostics as LSP
+/// `Diagnostic` objects. The messages are the ones `ouro check` prints.
+pub fn analyze(uri: &str, text: &str) -> Vec<Value> {
+    let mut map = SourceMap::new();
+    let file = map.add(uri, text);
+    let diags = crate::check_file(&map, file);
+    to_lsp_diagnostics(uri, text, &diags)
+}
+
+/// Convert compiler diagnostics for `text` into LSP diagnostics. Secondary
+/// labels, the primary label and notes become `relatedInformation`.
+pub fn to_lsp_diagnostics(uri: &str, text: &str, diags: &[Diagnostic]) -> Vec<Value> {
+    let index = LineIndex::new(text);
+    let location = |span: Span| json!({ "uri": uri, "range": index.range(span) });
+    diags
+        .iter()
+        .map(|d| {
+            let mut related = Vec::new();
+            if let Some(label) = &d.primary_label {
+                related.push(json!({ "location": location(d.span), "message": label }));
+            }
+            for label in &d.labels {
+                related.push(json!({ "location": location(label.span), "message": label.message }));
+            }
+            for note in &d.notes {
+                related.push(
+                    json!({ "location": location(d.span), "message": format!("note: {note}") }),
+                );
+            }
+            let severity = match d.severity {
+                Severity::Error => 1,
+                Severity::Warning => 2,
+            };
+            let mut out = json!({
+                "range": index.range(d.span),
+                "severity": severity,
+                "source": "ouro",
+                "message": d.message,
+            });
+            if !related.is_empty() {
+                out["relatedInformation"] = Value::Array(related);
+            }
+            out
+        })
+        .collect()
+}
+
+/// The LSP `Hover` for the name at `position` (`{line, character}`) in
+/// `text`: its type in Ouro syntax, as an `ouro` code block. `null` when
+/// there is no name there or nothing is known about it.
+pub fn hover(text: &str, position: &Value) -> Value {
+    let index = LineIndex::new(text);
+    let Some(pos) = index.offset_of(position) else {
+        return Value::Null;
+    };
+    let mut map = SourceMap::new();
+    let file = map.add("", text);
+    match find(&map, file, pos) {
+        Some(super::nav::Found {
+            span,
+            hover: Some(h),
+            ..
+        }) => json!({
+            "contents": { "kind": "markdown", "value": super::builtins::markdown(&h) },
+            "range": index.range(span),
+        }),
+        _ => Value::Null,
+    }
+}
+
+/// The LSP `Location` of the binding or declaration of the name at
+/// `position` in `text` (the document at `uri`), or `null`.
+pub fn definition(uri: &str, text: &str, position: &Value) -> Value {
+    let index = LineIndex::new(text);
+    let Some(pos) = index.offset_of(position) else {
+        return Value::Null;
+    };
+    let mut map = SourceMap::new();
+    let file = map.add(uri, text);
+    // A definition in the prelude has no file to jump to.
+    match find(&map, file, pos)
+        .and_then(|f| f.definition)
+        .filter(|s| s.file == file)
+    {
+        Some(span) => json!({ "uri": uri, "range": index.range(span) }),
+        None => Value::Null,
+    }
+}
+
+/// Analyze `file` and find the name at `pos`. Both recurse over the tree,
+/// so both run on the compiler's large stack.
+fn find(map: &SourceMap, file: crate::span::FileId, pos: usize) -> Option<super::nav::Found> {
+    crate::stack::with_large_stack(|| super::nav::at(&crate::analyze(map, file), file, pos))
+}
+
+/// Format `text` and return the LSP `TextEdit[]`: one edit replacing the
+/// whole document with the output of [`crate::format_source`], or none when
+/// the text is already formatted or has syntax errors.
+pub fn format(text: &str) -> Value {
+    match crate::format_source(text) {
+        Ok(formatted) if formatted != text => {
+            let index = LineIndex::new(text);
+            let range = json!({ "start": index.position(0), "end": index.position(text.len()) });
+            json!([{ "range": range, "newText": formatted }])
+        }
+        _ => json!([]),
+    }
+}
+
+/// Maps byte offsets in a text to LSP positions (0-based line, UTF-16
+/// column).
+pub struct LineIndex<'a> {
+    text: &'a str,
+    line_starts: Vec<usize>,
+}
+
+impl<'a> LineIndex<'a> {
+    pub fn new(text: &'a str) -> LineIndex<'a> {
+        let mut line_starts = vec![0];
+        line_starts.extend(text.match_indices('\n').map(|(i, _)| i + 1));
+        LineIndex { text, line_starts }
+    }
+
+    /// `(line, character)` of byte offset `pos`, clamped to the text and to
+    /// a character boundary.
+    pub fn line_col(&self, pos: usize) -> (usize, usize) {
+        let mut pos = pos.min(self.text.len());
+        while !self.text.is_char_boundary(pos) {
+            pos -= 1;
+        }
+        let line = match self.line_starts.binary_search(&pos) {
+            Ok(i) => i,
+            Err(i) => i - 1,
+        };
+        let start = self.line_starts[line];
+        let col = self.text[start..pos].encode_utf16().count();
+        (line, col)
+    }
+
+    /// The byte offset of LSP position `(line, character)`. A character
+    /// past the end of the line clamps to the line's end; a line past the
+    /// end of the text gives `None`.
+    pub fn offset(&self, line: usize, character: usize) -> Option<usize> {
+        let start = *self.line_starts.get(line)?;
+        let end = self
+            .line_starts
+            .get(line + 1)
+            .map_or(self.text.len(), |&e| e - 1);
+        let mut units = 0;
+        for (i, c) in self.text[start..end].char_indices() {
+            if units >= character {
+                return Some(start + i);
+            }
+            units += c.len_utf16();
+        }
+        Some(end)
+    }
+
+    /// [`LineIndex::offset`] of an LSP `Position` object.
+    pub fn offset_of(&self, position: &Value) -> Option<usize> {
+        let line = position["line"].as_u64()?;
+        let character = position["character"].as_u64()?;
+        self.offset(line as usize, character as usize)
+    }
+
+    pub fn position(&self, pos: usize) -> Value {
+        let (line, character) = self.line_col(pos);
+        json!({ "line": line, "character": character })
+    }
+
+    pub fn range(&self, span: Span) -> Value {
+        json!({ "start": self.position(span.start), "end": self.position(span.end.max(span.start)) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::span::FileId;
+
+    #[test]
+    fn positions_count_utf16_units() {
+        // 'é' is 2 bytes / 1 unit; '😀' is 4 bytes / 2 units.
+        let text = "ab\né😀x\n";
+        let index = LineIndex::new(text);
+        assert_eq!(index.line_col(0), (0, 0));
+        assert_eq!(index.line_col(3), (1, 0));
+        assert_eq!(index.line_col(5), (1, 1));
+        assert_eq!(index.line_col(9), (1, 3));
+        // Inside a character: clamped back to its start.
+        assert_eq!(index.line_col(6), (1, 1));
+        // Past the end: clamped to the end.
+        assert_eq!(index.line_col(100), (2, 0));
+    }
+
+    #[test]
+    fn offsets_from_utf16_positions() {
+        let text = "ab\né😀x\n";
+        let index = LineIndex::new(text);
+        assert_eq!(index.offset(0, 0), Some(0));
+        assert_eq!(index.offset(1, 1), Some(5));
+        assert_eq!(index.offset(1, 3), Some(9));
+        // Past the end of a line: the line's end.
+        assert_eq!(index.offset(0, 99), Some(2));
+        assert_eq!(index.offset(1, 99), Some(10));
+        assert_eq!(index.offset(2, 0), Some(11));
+        assert_eq!(index.offset(3, 0), None);
+        for pos in [0, 1, 2, 3, 5, 9, 10, 11] {
+            let (l, c) = index.line_col(pos);
+            assert_eq!(index.offset(l, c), Some(pos));
+        }
+    }
+
+    #[test]
+    fn labels_and_notes_become_related_information() {
+        let text = "x = 1\ny = x\n";
+        let d = Diagnostic::error(Span::new(FileId(0), 6, 7), "bad")
+            .with_primary_label("here")
+            .with_label(Span::new(FileId(0), 0, 1), "defined here")
+            .with_note("a note");
+        let out = to_lsp_diagnostics("file:///a.ouro", text, &[d]);
+        assert_eq!(
+            out[0],
+            json!({
+                "range": { "start": { "line": 1, "character": 0 }, "end": { "line": 1, "character": 1 } },
+                "severity": 1,
+                "source": "ouro",
+                "message": "bad",
+                "relatedInformation": [
+                    { "location": { "uri": "file:///a.ouro", "range": { "start": { "line": 1, "character": 0 }, "end": { "line": 1, "character": 1 } } }, "message": "here" },
+                    { "location": { "uri": "file:///a.ouro", "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 1 } } }, "message": "defined here" },
+                    { "location": { "uri": "file:///a.ouro", "range": { "start": { "line": 1, "character": 0 }, "end": { "line": 1, "character": 1 } } }, "message": "note: a note" },
+                ],
+            })
+        );
+    }
+
+    #[test]
+    fn formatting_a_broken_file_gives_no_edits() {
+        assert_eq!(format("def f(:\n"), json!([]));
+        assert_eq!(format("def f() -> None:\n    pass\n"), json!([]));
+        let edits = format("def f()->None:\n    pass\n");
+        assert_eq!(edits[0]["newText"], "def f() -> None:\n    pass\n");
+        assert_eq!(
+            edits[0]["range"]["end"],
+            json!({ "line": 2, "character": 0 })
+        );
+    }
+}

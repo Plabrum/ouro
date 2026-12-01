@@ -1,0 +1,8 @@
+error: `except` needs a `Result` or a `T | None`, but this is `int`
+  --> tests/fixtures/fail/except_not_fallible.ouro:5:9
+   |
+ 5 |     x = n + 1 except:
+   |         ^^^^^ this is `int`, which can't fail
+   |
+   = note: `except` unwraps the success value of a `Result[T, E]` or a `T | None` and runs its block otherwise
+

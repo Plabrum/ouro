@@ -1,0 +1,7 @@
+class Point:
+    pass
+
+
+def main() -> None:
+    double = lambda x: x * 2
+    print(double)

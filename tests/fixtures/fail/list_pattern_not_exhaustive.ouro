@@ -1,0 +1,8 @@
+def first_or(xs: list[int], fallback: int) -> int:
+    match xs:
+        case [first, *_]:
+            return first
+
+
+def main() -> None:
+    print(first_or([1], 0))

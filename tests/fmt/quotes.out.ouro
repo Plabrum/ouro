@@ -1,0 +1,12 @@
+def main() -> None:
+    print("single")
+    print("double")
+    print("it's")
+    print('say "hi"')
+    print("it's")
+    print('mixed \' and "two" quotes')
+    print("escapes \n \t \\ \x41 \u00e9")
+    print("")
+    print(f'f-strings {1 + 1} are kept \'exactly\'')
+    print(F"upper {x}")
+    print(0xFF, 0o17, 0b101, 1e5, 1_000, 2.5e-3)

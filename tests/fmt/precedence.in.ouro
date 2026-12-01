@@ -1,0 +1,23 @@
+def main() -> None:
+    a = 1+2*3
+    b = (1+2)*3
+    c = ((1 + 2))
+    d = -x**2
+    e = (-x)**2
+    f = 2**-1
+    g = 2 ** 3 ** 2
+    h = (2 ** 3) ** 2
+    i = not a==b
+    j = (not a) == b
+    k = a or b and c
+    l = (a or b) and c
+    m = a - (b - c)
+    n = a - b - c
+    o = x if a else y if b else z
+    p = (x if a else y) if b else z
+    q = - - 1
+    r = -9223372036854775808
+    s = a.b.c(d)[e](f=g)
+    t: int | None = None
+    u = x  is  not  None
+    v = f( a ,b )

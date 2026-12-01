@@ -1,0 +1,12 @@
+def half(n: int) -> Result[int, str]:
+    if n < 0:
+        return Err("negative")
+    return Ok(n // 2)
+
+def quarter(n: int) -> Result[int, str]:
+    if half(n
+        h = 2
+        q = half(n) except err:
+            return Err(err)
+        return Ok(q // h)
+    return Ok(0)

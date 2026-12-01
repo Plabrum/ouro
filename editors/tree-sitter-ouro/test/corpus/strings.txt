@@ -1,0 +1,239 @@
+================================================================================
+Strings with both quotes and escapes
+================================================================================
+
+def f() -> None:
+    _ = "double # not a comment"
+    _ = 'single'
+    _ = "tab\tnewline\n quote\" backslash\\ hex\x41 é \U0001F600"
+    _ = ""
+
+--------------------------------------------------------------------------------
+
+(module
+  (function_definition
+    (identifier)
+    (parameters)
+    (none)
+    (block
+      (binding
+        (identifier)
+        (string
+          (string_content)))
+      (binding
+        (identifier)
+        (string
+          (string_content)))
+      (binding
+        (identifier)
+        (string
+          (string_content)
+          (escape_sequence)
+          (string_content)
+          (escape_sequence)
+          (string_content)
+          (escape_sequence)
+          (string_content)
+          (escape_sequence)
+          (string_content)
+          (escape_sequence)
+          (string_content)
+          (escape_sequence)))
+      (binding
+        (identifier)
+        (string)))))
+
+================================================================================
+F-strings with interpolations and literal braces
+================================================================================
+
+def f() -> None:
+    _ = f"Hello, {name}{punct} ({n} times, {{braces}} kept)"
+    _ = f"{1 + 2} = {3} is {1 + 2 == 3}"
+    _ = f'nested {greet("you", 1)}'
+    _ = f"{'even' if n % 2 == 0 else 'odd'}"
+    _ = F"upper"
+    _ = f""
+
+--------------------------------------------------------------------------------
+
+(module
+  (function_definition
+    (identifier)
+    (parameters)
+    (none)
+    (block
+      (binding
+        (identifier)
+        (fstring
+          (string_content)
+          (interpolation
+            (identifier))
+          (interpolation
+            (identifier))
+          (string_content)
+          (interpolation
+            (identifier))
+          (string_content)))
+      (binding
+        (identifier)
+        (fstring
+          (interpolation
+            (binary_operator
+              (integer)
+              (integer)))
+          (string_content)
+          (interpolation
+            (integer))
+          (string_content)
+          (interpolation
+            (comparison_operator
+              (binary_operator
+                (integer)
+                (integer))
+              (integer)))))
+      (binding
+        (identifier)
+        (fstring
+          (string_content)
+          (interpolation
+            (call
+              (identifier)
+              (argument_list
+                (string
+                  (string_content))
+                (integer))))))
+      (binding
+        (identifier)
+        (fstring
+          (interpolation
+            (conditional_expression
+              (string
+                (string_content))
+              (comparison_operator
+                (binary_operator
+                  (identifier)
+                  (integer))
+                (integer))
+              (string
+                (string_content))))))
+      (binding
+        (identifier)
+        (fstring
+          (string_content)))
+      (binding
+        (identifier)
+        (fstring)))))
+
+================================================================================
+A name called f is not an f-string
+================================================================================
+
+def main() -> None:
+    _ = f(x)
+    _ = f
+
+--------------------------------------------------------------------------------
+
+(module
+  (function_definition
+    (identifier)
+    (parameters)
+    (none)
+    (block
+      (binding
+        (identifier)
+        (call
+          (identifier)
+          (argument_list
+            (identifier))))
+      (binding
+        (identifier)
+        (identifier)))))
+
+================================================================================
+F-string format specs
+================================================================================
+
+def f() -> None:
+    _ = f"{p:>4}|{cents // 100:,}.{pennies:02}|{'Year':>4}|{g(x, y):<12}"
+
+--------------------------------------------------------------------------------
+
+(module
+  (function_definition
+    (identifier)
+    (parameters)
+    (none)
+    (block
+      (binding
+        (identifier)
+        (fstring
+          (interpolation
+            (identifier)
+            (format_spec))
+          (string_content)
+          (interpolation
+            (binary_operator
+              (identifier)
+              (integer))
+            (format_spec))
+          (string_content)
+          (interpolation
+            (identifier)
+            (format_spec))
+          (string_content)
+          (interpolation
+            (string
+              (string_content))
+            (format_spec))
+          (string_content)
+          (interpolation
+            (call
+              (identifier)
+              (argument_list
+                (identifier)
+                (identifier)))
+            (format_spec)))))))
+
+================================================================================
+F-string float precision and string repetition
+================================================================================
+
+def f() -> None:
+    bars = "#" * n + 2 * "-"
+    _ = f"{avg:>8.1f}|{x:.0f}|{y:<9.3f}"
+
+--------------------------------------------------------------------------------
+
+(module
+  (function_definition
+    (identifier)
+    (parameters)
+    (none)
+    (block
+      (binding
+        (identifier)
+        (binary_operator
+          (binary_operator
+            (string
+              (string_content))
+            (identifier))
+          (binary_operator
+            (integer)
+            (string
+              (string_content)))))
+      (binding
+        (identifier)
+        (fstring
+          (interpolation
+            (identifier)
+            (format_spec))
+          (string_content)
+          (interpolation
+            (identifier)
+            (format_spec))
+          (string_content)
+          (interpolation
+            (identifier)
+            (format_spec)))))))

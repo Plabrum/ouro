@@ -1,0 +1,1095 @@
+# The Ouro guide
+
+Ouro is a statically typed, functional language with Python's syntax. If you
+write Python, most of what you see here will look familiar. The differences
+come from one idea: **the compiler should catch what Python would only catch
+at runtime.** There are no `None` surprises, no exceptions, and no mutation, so
+the compiler can check nearly everything before the program runs.
+
+This guide has five parts:
+
+1. [Quick start](#1-quick-start): build the tool, run a program, set up an editor.
+2. [Ouro for Python programmers](#2-ouro-for-python-programmers): a tour by example.
+3. [What's different from Python](#3-whats-different-from-python): one table of "do this instead".
+4. [Built-in reference](#4-built-in-reference): every built-in function, and the format-spec grammar.
+5. [Runtime failures](#5-runtime-failures): the few ways a correct program can still stop.
+
+Every program in this guide is checked by the test suite, and every program
+followed by an *output* block is run and its output compared. If you copy a
+program, it works.
+
+## 1. Quick start
+
+### Install
+
+You need a Rust toolchain (`cargo`), because `ouro` builds your program into a
+native binary through it. From a checkout of this repository:
+
+```sh
+cargo build --release
+```
+
+The `ouro` binary lands at `target/release/ouro`. Put that directory on your
+`PATH`, or copy the file somewhere that is. (Day to day you can also use
+`cargo run -q -p ouro -- run file.ouro` from the checkout.)
+
+### The commands
+
+```sh
+ouro run hello.ouro          # check, compile and run (the first run of a program takes a moment)
+ouro check hello.ouro        # report errors and warnings only; nothing is built
+ouro fmt hello.ouro          # format in place; takes a file or a directory
+ouro fmt --check src/        # list files that would change, change nothing
+ouro build hello.ouro -o hello   # write the binary and don't run it
+ouro <command> --help        # usage for one command
+```
+
+Errors point at your source, with a line, a column and usually a note on how
+to fix it. `ouro` exits with 0 on success, 1 when the program has errors, 2 for
+bad usage or an unreadable file, and 101 when a running program hits a
+[runtime failure](#5-runtime-failures).
+
+### What a program needs
+
+A program is a file with a function named `main`, which takes nothing and
+returns `None`:
+
+```ouro
+def main() -> None:
+    print("hello, ouro")
+```
+
+```output
+hello, ouro
+```
+
+`ouro run` and `ouro build` need `main`. `ouro check` doesn't, so a library
+file with no entry point checks fine.
+
+A program that needs several files puts them in one directory and imports
+them from each other (see [Modules](#modules-imports-and-private)). Run the
+file that has `main`. The `examples/` directory has complete programs of every
+size; start with `examples/collatz` and `examples/primes`.
+
+### Editor setup
+
+Neovim (0.12 or later) gets highlighting, indentation, folding, live
+diagnostics, hover (`K` shows a name's type), go-to-definition (`CTRL-]`) and
+format on save. The setup is three steps: build the tree-sitter parser with
+`make -C editors/tree-sitter-ouro`, add `editors/nvim` to your runtime path
+and call `require('ouro').setup()`, and have `ouro` on your `PATH` for the
+language server. The exact lines are in `editors/nvim/README.md`.
+
+Any editor that speaks the language server protocol can run `ouro lsp`.
+
+## 2. Ouro for Python programmers
+
+### Values and types
+
+Bindings are `name = value`. Types are inferred for locals and **written for
+function parameters and return types**. A binding can't be reassigned and can't
+reuse a name that is already visible (no shadowing).
+
+```ouro
+def main() -> None:
+    count = 3                  # int
+    price = 4.5                # float
+    name = "ouro"              # str
+    ready = count > 2          # bool
+    total: float = price * float(count)
+    print(f"{name}: {count} items, {total} total, ready={ready}")
+```
+
+```output
+ouro: 3 items, 13.5 total, ready=True
+```
+
+The built-in types are `int` (64-bit), `float` (64-bit IEEE), `bool`, `str`,
+`None`, `list[T]` and `tuple[A, B]`. There is no implicit mixing of `int` and
+`float`: write `float(n)` or `int(x)` (which truncates toward zero, like
+Python).
+
+Operators are Python's: `+ - * ** // % /`, `== != < <= > >=`, `and or not`,
+`in` / `not in` on lists, and `a if cond else b`. Conditions must be `bool`
+(there is no truthiness: write `n != 0`, `s != ""`, `len(xs) > 0`). Two
+differences are worth learning now:
+
+- `/` is float division only, and `//` is integer division only. `//` and `%`
+  floor, as in Python.
+- `==` doesn't work on `float` (because `nan == nan` is false). Compare with
+  `<` and `>`, or check that the difference is small.
+
+```ouro
+def main() -> None:
+    print(7 // 2)
+    print(-7 // 2)
+    print(-7 % 3)
+    print(7.0 / 2.0)
+    print(2 ** 10)
+    print("-" * 8)
+```
+
+```output
+3
+-4
+2
+3.5
+1024
+--------
+```
+
+`print` takes `int`, `float`, `bool`, `str`, and optionals of those. It does
+**not** take lists, tuples or records: turn them into text first (see
+[`join`](#join) and [comprehensions](#list-comprehensions)). Several arguments
+are separated by a space.
+
+### `int | None` and `except`
+
+A value that might be missing has type `T | None`. The compiler makes you deal
+with it before you use it as a `T`, so there is no `AttributeError: 'NoneType'`.
+`x is None` and `x is not None` narrow the type, and the narrowing survives an
+early return.
+
+```ouro
+def nth_word(text: str, i: int) -> str | None:
+    words = split(strip(text), " ")
+    return words[i]
+
+def shout(text: str) -> str:
+    word = nth_word(text, 1)
+    if word is None:
+        return "(nothing)"
+    return word + "!"
+
+def main() -> None:
+    print(shout("hello world"))
+    print(shout("hello"))
+    print(nth_word("a b", 0))
+    print(nth_word("a b", 5))
+```
+
+```output
+world!
+(nothing)
+a
+None
+```
+
+Indexing is the usual source of `T | None`:
+`xs[i]` is `None` when `i` is out of range, and a negative index is also
+`None` (there is no Python-style `xs[-1]`).
+
+`except` is the short way to say "use the value, or leave the function". It
+evaluates the expression once. If there is a value it binds the name. If not,
+it runs the indented block, which must leave the function (`return`):
+
+```ouro
+def second_double(xs: list[int]) -> int:
+    x = xs[1] except:
+        return 0
+    return x * 2
+
+def main() -> None:
+    print(second_double([5, 7]))
+    print(second_double([5]))
+```
+
+```output
+14
+0
+```
+
+A one-line block works too: `x = xs[1] except: return 0`.
+
+`except` only exists as the tail of a binding (`x = expr except: ...`). It is
+not an operator, so `return xs[i] except: 0` and `print(f(x) except: 0)` are
+errors. Bind first, then use the name:
+
+```ouro
+def pick(xs: list[int], i: int) -> int:
+    x = xs[i] except: return 0
+    return x
+
+def main() -> None:
+    print(pick([5, 7], 1))
+    print(pick([5, 7], 9))
+```
+
+```output
+7
+0
+```
+
+### f-strings and format specs
+
+f-strings work as in Python, with a small, strict set of format specs. Each
+one produces exactly the text Python would, and anything else is an error
+at compile time (never a surprise at runtime).
+
+```ouro
+def main() -> None:
+    n = 1234567
+    x = 3.14159
+    name = "ann"
+    print(f"{n:,}")
+    print(f"[{n:>12,}]")
+    print(f"[{name:<6}]")
+    print(f"[{name:>6}]")
+    print(f"{5:03}")
+    print(f"{x:.2f}")
+    print(f"[{x:>8.1f}]")
+    print(f"{{braces}} and {n + 1}")
+```
+
+```output
+1,234,567
+[   1,234,567]
+[ann   ]
+[   ann]
+005
+3.14
+[     3.1]
+{braces} and 1234568
+```
+
+Format specs work on strings as well as numbers, so `{s:>40}` right-aligns a
+string in a 40-column field (and `{s:<40}` left-aligns it):
+
+```ouro
+def main() -> None:
+    names = ["ab", "cde"]
+    print(join([f"{s:>8}|" for s in names], "\n"))
+```
+
+```output
+      ab|
+     cde|
+```
+
+The full grammar is [in the reference](#format-specs). Inside the braces of an
+f-string you can't reuse the f-string's own quote character: write
+`f"{f(x, 'a')}"`, not `f"{f(x, "a")}"`.
+
+### Functions and tail recursion instead of loops
+
+There is no `while` and no `for` statement. You repeat things with recursion,
+or build lists with [comprehensions](#list-comprehensions). A function
+that calls **itself** in `return` position, as in `return go(n - 1, ...)`, is
+compiled to a loop, so it uses no stack and can run for as many steps as you like.
+
+Functions return explicitly: the last expression is never the value. Every
+path that returns a value must reach a `return`.
+
+```ouro
+def factorial(n: int, acc: int) -> int:
+    if n <= 1:
+        return acc
+    return factorial(n - 1, acc * n)
+
+def collatz_steps(n: int, steps: int) -> int:
+    if n == 1:
+        return steps
+    return collatz_steps(n // 2 if n % 2 == 0 else 3 * n + 1, steps + 1)
+
+def main() -> None:
+    print(factorial(10, 1))
+    print(collatz_steps(27, 0))
+    print(factorial(20, 1))
+```
+
+```output
+3628800
+111
+2432902008176640000
+```
+
+(The accumulator argument, `acc`, is how a loop variable looks when there are
+no mutable variables.) A function that is **not** a self tail call, such as
+`return 1 + deep(n - 1)`, uses stack for each level; going too deep is a
+[runtime failure](#5-runtime-failures).
+
+When a loop has an effect rather than a result, recurse over a list with
+`match`:
+
+```ouro
+def show_all(names: list[str]) -> None:
+    match names:
+        case []:
+            return
+        case [first, *rest]:
+            print(f"- {first}")
+            return show_all(rest)
+
+def main() -> None:
+    show_all(["ann", "bo", "cy"])
+```
+
+```output
+- ann
+- bo
+- cy
+```
+
+A function with no result (`-> None`) may reach the end of its body.
+
+### List comprehensions
+
+`[expr for x in xs if cond]` works as in Python, including several `for`
+clauses. This is how you transform and filter, and how you build a table to
+print:
+
+```ouro
+def row(i: int) -> str:
+    return f"{i:>3} {i * i:>5}"
+
+def main() -> None:
+    squares = [i * i for i in range(6)]
+    evens = [s for s in squares if s % 2 == 0]
+    print(f"{len(squares)} squares, {sum(evens)} is the sum of the even ones")
+    pairs = [(a, b) for a in range(4) for b in range(4) if a < b]
+    print(len(pairs))
+    print(join([row(i) for i in range(1, 4)], "\n"))
+```
+
+```output
+6 squares, 20 is the sum of the even ones
+6
+  1     1
+  2     4
+  3     9
+```
+
+Lists are immutable. `xs + ys` makes a new list, and `x in xs` tests
+membership (for types that support `==`). An empty list literal needs a type
+from its context: `empty: list[int] = []`.
+
+### Top-level constants
+
+A name bound at the top of a file, outside any function, is a constant. It
+can be any expression: a literal, a list, arithmetic on other constants, or a
+call to your own functions. Its type is inferred (write `NAME: str = "x"` if
+you want to state it), and it can't be rebound. Constants and functions can
+be used before the line that defines them, so order doesn't matter.
+
+```ouro
+RATE = 5
+LIMITS = [10, 20, 30]
+TOP = sum(LIMITS) + RATE
+LABEL: str = f"top is {TOP}"
+
+def main() -> None:
+    print(LABEL)
+    print(RATE * 2)
+```
+
+```output
+top is 65
+10
+```
+
+### Searching and filtering without `for`
+
+There is no `for` statement and no `any`/`all`, but the same jobs are short.
+
+"Is there one that matches?" is a comprehension plus `len(...) > 0`. A scan that
+stops at the first hit is a tail-recursive function that returns `T | None`
+(here, the index of the match):
+
+```ouro
+def has_negative(xs: list[int]) -> bool:
+    return len([x for x in xs if x < 0]) > 0
+
+def find_first(xs: list[int], target: int, i: int) -> int | None:
+    match xs:
+        case []:
+            return None
+        case [x, *rest]:
+            if x == target:
+                return i
+            return find_first(rest, target, i + 1)
+
+def main() -> None:
+    print(has_negative([1, -2]))
+    print(has_negative([1, 2]))
+    print(find_first([4, 5, 6], 6, 0))
+    print(find_first([4, 5, 6], 9, 0))
+```
+
+```output
+True
+False
+2
+None
+```
+
+To drop the `None`s from a `list[int | None]`, filter with `is not None`. The
+comprehension's element is then an `int`:
+
+```ouro
+def present(xs: list[int | None]) -> list[int]:
+    return [x for x in xs if x is not None]
+
+def main() -> None:
+    print(sum(present([1, None, 3])))
+```
+
+```output
+4
+```
+
+A comprehension's `for` binds one name, so it can't take a tuple apart
+(`for (w, h) in sizes` is an error). Let the comprehension bind the whole
+tuple and call a helper that unpacks it with `match`:
+
+```ouro
+def area(t: tuple[int, int]) -> int:
+    match t:
+        case (w, h):
+            return w * h
+
+def main() -> None:
+    sizes = [(2, 3), (4, 5)]
+    print(sum([area(t) for t in sizes]))
+```
+
+```output
+26
+```
+
+### Records and `replace`
+
+A `record` has named, typed fields. Records are immutable and nominal: two
+records with the same fields are different types. You always construct them
+with **named** arguments, and `replace` makes a changed copy. Fields can have
+constant defaults. A record can have methods and computed properties.
+
+```ouro
+record Account:
+    owner: str
+    balance: int
+    currency: str = "USD"
+
+    property rich(self) -> bool:
+        return self.balance > 1000000
+
+    def describe(self) -> str:
+        return f"{self.owner} has {self.balance} {self.currency}"
+
+def deposit(acct: Account, cents: int) -> Account:
+    return replace(acct, balance=acct.balance + cents)
+
+def main() -> None:
+    a = Account(owner="ann", balance=500)
+    b = deposit(a, 250)
+    print(a.describe())
+    print(b.describe())
+    print(b.rich)
+```
+
+```output
+ann has 500 USD
+ann has 750 USD
+False
+```
+
+`a.describe()` and `Account.describe(a)` are the same call. Records aren't
+printable and don't support `==` unless you write `record Account implements Eq:`.
+That gives field-by-field equality, and the compiler checks every field can be
+compared.
+
+### Enums and `match`
+
+One `enum` covers plain enumerations, variants that carry data, and generic
+types. In an expression you qualify the variant (`Shape.Circle(...)`). In a
+`match` pattern you don't: a capitalized name is a variant and a lowercase name
+binds a value. The compiler requires every variant to be handled, and rejects a
+case that can never match.
+
+```ouro
+enum Shape:
+    Circle(radius: float)
+    Rect(width: float, height: float)
+    Empty
+
+def area(s: Shape) -> float:
+    match s:
+        case Circle(r):
+            return 3.0 * r * r
+        case Rect(w, h):
+            return w * h
+        case Empty:
+            return 0.0
+
+def label(s: Shape) -> str:
+    match s:
+        case Rect(w, h) if w > h:
+            return "wide"
+        case Circle(_) | Empty:
+            return "round or nothing"
+        case Rect(_, _):
+            return "tall or square"
+
+def main() -> None:
+    print(area(Shape.Rect(width=2.0, height=3.0)))
+    print(area(Shape.Circle(radius=2.0)))
+    print(label(Shape.Rect(5.0, 3.0)))
+    print(label(Shape.Empty))
+```
+
+```output
+6.0
+12.0
+wide
+round or nothing
+```
+
+`match` works on anything: numbers, strings, lists (`case []:` and
+`case [first, *rest]:`), tuples (`case (a, b):`), nested patterns, `A | B`
+patterns, and guards with `if`. `case other:` or `case _:` matches whatever is
+left. Like every statement, a `match` in which every arm returns is the end of
+the function, so nothing may follow it.
+
+`pass` is a statement that does nothing. Use it where a block needs a body but
+there is nothing to do, such as the arm of a `match` you want to ignore:
+
+```ouro
+def note(n: int) -> None:
+    match n:
+        case 0:
+            print("zero")
+        case _:
+            pass
+
+def main() -> None:
+    note(0)
+    note(5)
+    print("done")
+```
+
+```output
+zero
+done
+```
+
+Add `implements Eq` to an enum to compare values with `==`.
+
+### `Result`: failures as values
+
+A function that can fail returns `Result[T, E]`, which is `Ok(value)` or
+`Err(error)`. `Ok` and `Err` are in scope everywhere. You consume a `Result`
+with `match` or with `except`, which also binds the error:
+
+```ouro
+def parse_age(text: str) -> Result[int, str]:
+    n = parse_int(text) except:
+        return Err(f"not a number: {text}")
+    if n < 0:
+        return Err("negative age")
+    return Ok(n)
+
+def years_to(target: int, text: str) -> Result[int, str]:
+    age = parse_age(text) except e:
+        return Err(e)
+    return Ok(target - age)
+
+def report(r: Result[int, str]) -> str:
+    match r:
+        case Ok(n):
+            return f"{n} years to go"
+        case Err(msg):
+            return f"error: {msg}"
+
+def main() -> None:
+    print(report(years_to(65, "40")))
+    print(report(years_to(65, "forty")))
+    print(report(years_to(65, "-3")))
+```
+
+```output
+25 years to go
+error: not a number: forty
+error: negative age
+```
+
+A call whose result isn't `None` can't be used as a bare statement, so a
+`Result` is never dropped by accident. To discard one on purpose, write
+`_ = f()`.
+
+### Generics
+
+Generics use Python 3.12 syntax. A bound such as `T: Eq` says what the body
+needs to do with a `T`.
+
+```ouro
+enum Pair[A, B]:
+    Both(left: A, right: B)
+
+def swap[A, B](p: Pair[A, B]) -> Pair[B, A]:
+    match p:
+        case Both(l, r):
+            return Pair.Both(r, l)
+
+def count[T: Eq](xs: list[T], x: T) -> int:
+    return len([y for y in xs if y == x])
+
+def main() -> None:
+    match swap(Pair.Both(1, "one")):
+        case Both(s, n):
+            print(f"{s} {n}")
+    print(count(["a", "b", "a"], "a"))
+```
+
+```output
+one 1
+2
+```
+
+The compiler keeps distinct types distinct: `count([1, 2], "a")` is an error.
+
+### Type aliases and newtypes
+
+`type X = ...` is a transparent alias. `newtype` makes a **different** type
+with the same representation, so an order id can never be passed where an
+invoice id is expected. You construct one with the type name and unwrap it with
+`.value`:
+
+```ouro
+type Cents = int
+
+newtype InvoiceId = str
+newtype OrderId = str
+
+def describe(id: InvoiceId, total: Cents) -> str:
+    return f"invoice {id.value}: {total} cents"
+
+def main() -> None:
+    inv = InvoiceId("inv-1")
+    order = OrderId("ord-9")
+    print(describe(inv, 1250))
+    print(order.value)
+```
+
+```output
+invoice inv-1: 1250 cents
+ord-9
+```
+
+`describe(order, 1250)` is a compile error. A newtype can't be printed
+directly, because conversion is always explicit: print `id.value`.
+
+### Modules, imports and `private`
+
+A file is a module, and a directory is a package. There are no `__init__`
+files. Imports are `from x import a, b` and `import x` (then `x.a`), with
+dots for packages, and parentheses for a long list. There is no `import *`, and
+import cycles are errors. Importing a module has no side effects.
+
+Names are public by default. `private` hides a function or a record field
+outside its own file, so another file can't construct, `replace` or match on a
+private field. That is how a module keeps an invariant.
+
+```text
+# shapes.ouro
+record Square:
+    private side: int
+
+def make(side: int) -> Square | None:
+    if side <= 0:
+        return None
+    return Square(side=side)
+
+def area(s: Square) -> int:
+    return s.side * s.side
+
+# main.ouro
+from shapes import make, area
+
+def main() -> None:
+    sq = make(4) except:
+        return
+    print(area(sq))        # 16; Square(side=4) here would be an error
+```
+
+(Blocks marked `text` are illustrations that span several files, so the test
+suite doesn't run them. `examples/orders` and `examples/payroll` are full
+multi-file programs.)
+
+### `Date`
+
+`Date` is a built-in calendar date. `Date.of(year, month, day)` returns
+`Date | None`, because `2026-02-30` isn't a date. Dates have `.year`, `.month`,
+`.day` and `.weekday` (Monday is 0, Sunday is 6, as in Python's
+`date.weekday()`), compare with `==`, `<` and the rest, and print as `2026-02-14`.
+
+```ouro
+def main() -> None:
+    feb_14 = Date.of(2026, 2, 14) except:
+        return
+    mar_1 = Date.of(2026, 3, 1) except:
+        return
+    print(feb_14)
+    print(feb_14 < mar_1)
+    print(mar_1.month)
+    print(Date.of(2026, 2, 30))
+```
+
+```output
+2026-02-14
+True
+3
+None
+```
+
+`.weekday` is a field, not a call: write `d.weekday`, not `d.weekday()`.
+
+```ouro
+def main() -> None:
+    d = Date.of(2026, 3, 2) except:
+        return
+    print(d.weekday)
+    print(d.weekday < 5)
+```
+
+```output
+0
+True
+```
+
+### Contracts and catalogs
+
+This is what Ouro is for. A platform author declares an extension point as a
+`contract`: required hooks have no body, hooks with a body are defaults an
+implementation may override (using `Self` to call the implementation's other
+hooks), and `id: str` is a required constant. Domain authors write stateless
+implementations with `module ... implements`.
+
+An implementation is a value, so a **catalog** is nothing more than a list of
+them that the app builds explicitly. Importing a module never registers
+anything.
+
+```ouro
+contract Greeter:
+    id: str
+    def greet(name: str) -> str
+    def shout(name: str) -> str:
+        return Self.greet(name) + "!"
+
+module Hello implements Greeter:
+    id = "hello"
+
+    def greet(name: str) -> str:
+        return "hello " + name
+
+module Hi implements Greeter:
+    id = "hi"
+
+    def greet(name: str) -> str:
+        return "hi " + name
+
+    def shout(name: str) -> str:
+        return "HI " + name
+
+def main() -> None:
+    catalog: list[Greeter] = [Hello, Hi]
+    print(join([f"{g.id}: {g.shout('ann')}" for g in catalog], "\n"))
+    print(Hello.greet("bo"))
+```
+
+```output
+hello: hello ann!
+hi: HI ann
+hello bo
+```
+
+Anything that must hold for every implementation (checking for duplicate
+ids, say) is an ordinary function outside the contract, so no implementation
+can override it. `examples/payroll` builds a catalog of deduction rules
+this way, with a `build_catalog` that returns `Result[Catalog, DuplicateRuleId]`.
+`examples/ledger` uses the compiler's `posting` form, a contract with
+generated descriptors, for a double-entry ledger.
+
+## 3. What's different from Python
+
+| In Python you write | In Ouro | Do this instead |
+|---|---|---|
+| `s.split(",")`, `s.strip()`, `", ".join(xs)` | built-in types have **no methods** | free functions: `split(s, ",")`, `strip(s)`, `join(xs, ", ")` |
+| `len(x)`, `max(xs, key=f)` | `max`, `min` take a list (returns `T \| None`) or exactly two values (returns `T`); no `key=` | `max(xs)` or `max(a, b)`; to pick by a field, write a recursive function |
+| `d = {}`, `{1, 2}` | **no dict and no set** | a list of records or tuples; `x in xs` for membership |
+| `for x in xs:` | **no `for` statement, no `while`** | a list comprehension to build a list, or a tail-recursive function with `match xs: case [first, *rest]:` |
+| `x += 1`, `x = x + 1` | **no mutation**, no reassignment, no shadowing | pass the new value forward: `return go(n - 1, acc + 1)`; `replace(rec, f=v)` for records |
+| `raise`, `try`/`except` | **no exceptions** | return `Result[T, E]` or `T \| None`, consume it with `match` or `except` |
+| `key=len`, `map(f, xs)`, `lambda` | **functions aren't values yet** | a comprehension, or a recursive function |
+| `7 / 2` on ints | `/` is float-only, `//` is int-only | `7 // 2`, or `float(a) / float(b)` |
+| `2**63` is a big number | `int` is 64-bit and **overflow traps** | `checked_add` and friends return `int \| None`; see [runtime failures](#5-runtime-failures) |
+| `xs[i]`, `xs[-1]` | returns `T \| None`; negative indexes are `None` | `xs[i] except: ...`, or `match` / `is None` |
+| `x = None` then maybe a value | optionals need `T \| None` and a check | `if x is None: return ...`; or `except:` |
+| `if xs:` / `if s:` / `if n:` | **no truthiness**; conditions must be `bool` | `len(xs) > 0`, `s != ""`, `n != 0` |
+| `a == b` on floats | rejected at compile time | compare with `<`/`>` and a tolerance |
+| `int("12")` | `int` only converts a `float` | `parse_int("12")` returns `int \| None` |
+| `print(xs)`, `print(record)` | print takes scalars and optionals only | `print(join([str(x) for x in xs], ", "))`; print a record's fields |
+| `class C:` with methods, inheritance | `record`, `enum`, `contract`; no inheritance | a record with methods; a contract for an extension point |
+| `x.y` on a record returns the field | same, but private fields are file-private | `private` hides names outside the file |
+| `"a" "b"`, `"""..."""` | adjacent strings and triple quotes don't exist | `"a" + "b"`; `join([...], "\n")` for multi-line text |
+| `sorted(xs)`, `any`, `all`, `abs` | not provided | write a small recursive function, or a comprehension |
+| `f"{x!r}"`, `f"{x=}"`, `f"{x:^10}"` | not supported | `f"x={x}"`; the supported specs are in [the reference](#format-specs) |
+| `import x` runs code | importing has no effects | build catalogs and state explicitly in `main` |
+| `def f(x):` without types | parameters and returns are **annotated** | `def f(x: int) -> int:` |
+| the last expression is the value | **explicit `return`** on every path | `return expr` |
+
+When you reach for one of these, `ouro check` tells you the Ouro way: for
+example, `s.split(",")` says "`str` has no methods; text functions are called
+as `split(s, sep)`", `for` mentions recursion and comprehensions, and `{`
+where an expression starts says Ouro has no dict or set literals.
+
+## 4. Built-in reference
+
+These names are in scope in every file. They can't be shadowed. Anything
+not listed here isn't a built-in: `Ok`, `Err` and `Result` come from the
+prelude and are described in [Result](#result-failures-as-values).
+
+All text functions treat a `str` as a sequence of Unicode code points, as in
+Python.
+
+### `print`
+
+`print(x, ...) -> None`. Prints its arguments separated by one space, then a
+newline. Each argument is an `int`, `float`, `bool`, `str` or an optional of
+one of those (`None` prints as `None`). Lists, tuples, records, enums and
+newtypes aren't printable. A literal `None` isn't either. Takes no keyword
+arguments.
+
+### `int`
+
+`int(x: float) -> int`. Truncates toward zero (`int(-2.7)` is `-2`). It is a
+runtime failure if `x` is `nan` or outside the `int` range. It doesn't parse
+text (use [`parse_int`](#parse_int)) and doesn't convert `bool`
+(write `1 if b else 0`).
+
+### `float`
+
+`float(x: int) -> float`. Exact for values up to 2^53, rounded beyond that.
+
+### `str`
+
+`str(x) -> str`. Accepts exactly what an f-string placeholder accepts:
+`int`, `float`, `bool`, `str` and optionals of those. `str(1.0)` is `"1.0"`.
+`str(x)` of an optional holding `None` is `"None"`. Useful with `join` and
+`{str(x):>6}` for types that take no format spec.
+
+### `bool`
+
+`bool` isn't a conversion function. `bool(x)` is an error that tells you
+to compare explicitly (`n != 0`). `bool` is only a type name.
+
+### `len`
+
+`len(s: str) -> int` and `len(xs: list[T]) -> int`. The number of code points
+or elements. Positional argument only.
+
+### `range`
+
+`range(stop: int) -> list[int]` and `range(start: int, stop: int) -> list[int]`.
+The integers from `start` (default 0) up to but not including `stop`: a real
+list, not a lazy range. `stop <= start` gives `[]`. There is no step: use
+`[i * 2 for i in range(n)]`.
+
+### `sum`
+
+`sum(xs: list[int]) -> int` and `sum(xs: list[float]) -> float`. The empty
+list gives `0` or `0.0`, so its element type must be known. A sum of `int`
+traps on overflow.
+
+### `max`
+
+`max(xs: list[T]) -> T | None` for `list[int]`, `list[float]` and `list[str]`.
+`None` for an empty list. No `key=`.
+
+`max(a: T, b: T) -> T` takes two values of the same type (`int`, `float` or
+`str`) and is never optional. It is `b if b > a else a`, so a tie gives `a`,
+and a `nan` in either place leaves `a`: `max(nan, 1.0)` is `nan` and
+`max(1.0, nan)` is `1.0`, as in Python. `int` and `float` don't mix:
+`max(x, 0)` with `x: float` is an error, so write `max(x, 0.0)`. Three or more
+values are an error (``` `max(...)` takes one list or two values ```); write a
+list, `max([a, b, c])`, which is `int | None`.
+
+```ouro
+def main() -> None:
+    print(max(3, 7))
+    print(max("pear", "apple"))
+    print(max([4, 9, 2]))
+    nan = 1e308 * 10.0 - 1e308 * 10.0
+    print(max(nan, 1.0))
+    print(max(1.0, nan))
+```
+
+```output
+7
+pear
+9
+nan
+1.0
+```
+
+### `min`
+
+`min(xs: list[T]) -> T | None` and `min(a: T, b: T) -> T`, as `max`; the
+two-value form is `b if b < a else a`. It is handy for a cap.
+
+```ouro
+def main() -> None:
+    hours = 52
+    print(min(hours, 40))
+    print(min([4, 9, 2]))
+    print(min(-0.5, 0.0))
+```
+
+```output
+40
+2
+-0.5
+```
+
+### `join`
+
+`join(parts: list[str], sep: str) -> str`. Concatenates `parts` with `sep`
+between them. It doesn't convert items: `join([str(x) for x in xs], ", ")`.
+The empty list gives `""`.
+
+### `split`
+
+`split(s: str, sep: str) -> list[str]`. Splits at every occurrence of `sep`.
+Adjacent separators give empty strings (`split("a,,b", ",")` is
+`["a", "", "b"]`), and `split("", ",")` is `[""]`. An empty `sep` is a compile
+error: use `chars(s)`.
+
+### `chars`
+
+`chars(s: str) -> list[str]`. One string per code point. `chars("")` is `[]`.
+
+### `strip`
+
+`strip(s: str) -> str`. Removes leading and trailing whitespace.
+
+### `parse_int`
+
+`parse_int(s: str) -> int | None`. Accepts an optional sign (`+` or `-`) and
+ASCII digits. Anything else gives `None`: spaces, an empty string, `"1.5"`, and
+a number outside the `int` range.
+
+### `checked_add`
+
+`checked_add(a: int, b: int) -> int | None`. `a + b`, or `None` if it would
+overflow.
+
+### `checked_sub`
+
+`checked_sub(a: int, b: int) -> int | None`. `a - b`, or `None` on overflow.
+
+### `checked_mul`
+
+`checked_mul(a: int, b: int) -> int | None`. `a * b`, or `None` on overflow.
+
+### `checked_div`
+
+`checked_div(a: int, b: int) -> int | None`. `a // b`, or `None` if `b` is `0`
+or the result overflows (`-2^63 // -1`).
+
+### `checked_mod`
+
+`checked_mod(a: int, b: int) -> int | None`. `a % b` with floor semantics, or
+`None` if `b` is `0`.
+
+### `checked_pow`
+
+`checked_pow(base: int, exp: int) -> int | None`. `base ** exp`, or `None` if
+`exp < 0` or the result overflows. `checked_pow(x, 0)` is `1`.
+
+### `replace`
+
+`replace(record, field=value, ...) -> record`. A copy of a record with the named
+fields changed, checked like a constructor: unknown fields and wrong types are
+errors. It can't set a `private` field from outside the record's file.
+
+### `Date`
+
+`Date` is a type. `Date.of(year: int, month: int, day: int) -> Date | None`
+makes one, and is `None` when the date doesn't exist (month 13, February 30,
+February 29 in a common year). A `Date` has `.year`, `.month`, `.day` and
+`.weekday` (all `int`; Monday = 0 to Sunday = 6), supports `==` and `<` `<=` `>` `>=`, and prints as `2026-02-14`.
+
+### Operators and conversions at a glance
+
+| | int | float | str | bool | list |
+|---|---|---|---|---|---|
+| `+` | yes (traps) | yes | concatenate | no | concatenate |
+| `-` `**` | yes | yes | no | no | no |
+| `*` | yes | yes | `str * int` repeats | no | no |
+| `//` `%` | yes (floor) | no | no | no | no |
+| `/` | no | yes | no | no | no |
+| `==` `!=` | yes | **no** | yes | yes | if elements do |
+| `<` `<=` `>` `>=` | yes | yes | yes (by code point) | no | no |
+
+### Format specs
+
+A format spec goes after a `:` in an f-string placeholder, as in `{n:>8,}`.
+The grammar is:
+
+```text
+spec      := [align] ["0"] [width] [","] [precision]
+align     := "<" | ">"
+width     := digit+            (no leading zero)
+precision := "." digit+ "f"
+```
+
+At least one part must be present. Each spec produces exactly the text Python
+produces for the same value and spec, and everything outside this grammar is a
+compile error.
+
+- `<` left-aligns and `>` right-aligns within `width`, padding with spaces.
+  Numbers right-align and strings left-align when there is no `align`.
+- `width` is the minimum width in code points. Longer text is never truncated.
+- `0` pads an `int` with zeros after the sign. It needs a `width` and can't be
+  combined with an `align` or with `,`: `{n:05}` is `-0042` for `-42`.
+- `,` puts a comma every three digits of an `int`: `{n:,}`.
+- `.Nf` (`N` from 0 to 100) formats a `float` with `N` decimals, rounding the
+  exact binary value to even, like Python: `{x:.2f}`. With a width,
+  `{x:>8.1f}`.
+
+| Type | align and width | `0` | `,` | `.Nf` |
+|---|---|---|---|---|
+| `int` | yes | yes | yes | no (`{float(n):.1f}`) |
+| `float` | yes | no | no | yes |
+| `str` | yes | no | no | no |
+| `bool`, optionals, newtypes, `Date`, records, lists | no spec | | | |
+
+For a type that takes no spec, convert first: `{str(flag):>6}`.
+Not supported: `^` centring, fill characters, signs, `#`, `_`, `=`,
+presentation types (`d`, `e`, `%`, `x`), computed widths (`{x:>{w}}`),
+`!r`, and `{x=}`.
+
+## 5. Runtime failures
+
+Ouro's design rule is that if an operation can fail, the type says so. A few
+failures remain at runtime. They are the ones where the program was correct
+as written but the data went outside the bounds it was designed for. Each
+one stops the program immediately, so it never keeps running with a wrong
+answer. The program prints one line to standard error and exits with status
+101:
+
+```text
+runtime error: integer overflow at program.ouro:14:12
+```
+
+| Failure | Message | Avoid it with |
+|---|---|---|
+| `int` overflow in `+`, `-`, `*`, `**`, `sum`, unary `-`, `int(x)` out of range | `integer overflow at FILE:LINE:COL` | `checked_add`, `checked_sub`, `checked_mul`, `checked_pow` |
+| `//` by zero | `division by zero at FILE:LINE:COL` | check the divisor, or `checked_div` |
+| `%` by zero | `modulo by zero at FILE:LINE:COL` | check the divisor, or `checked_mod` |
+| `int ** negative` | `negative exponent in `**` on `int` at FILE:LINE:COL` | `checked_pow` |
+| `int(x)` of a `nan` | `can't convert `nan` to `int` at FILE:LINE:COL` | check the value is finite before converting |
+| recursion too deep (not a self tail call) | `stack overflow (recursion too deep)` | a self tail call, which is a loop |
+| out of memory | `out of memory` | work on less data |
+
+Float arithmetic never fails: `1.0 / 0.0` is `inf` and `0.0 / 0.0` is `nan`,
+as in IEEE 754. Only a list index, a missing value or a bad parse can be
+absent, and those are `T | None`, so the compiler makes you handle them.

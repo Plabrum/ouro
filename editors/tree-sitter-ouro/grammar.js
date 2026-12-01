@@ -1,0 +1,691 @@
+/**
+ * Tree-sitter grammar for Ouro (v0 surface, plus records, newtypes and type
+ * aliases).
+ *
+ * This grammar drives editor highlighting, indentation, and folding only.
+ * The compiler's hand-written parser (`compiler/src/syntax/`) is the
+ * reference; a parity test (`compiler/tests/tree_sitter.rs`) checks that
+ * every passing fixture parses here with no ERROR or MISSING nodes.
+ *
+ * Layout, so later forms slot in without a rewrite:
+ * - `_declaration` lists the top-level forms: `def`, `record`, `newtype`,
+ *   `type`; `enum`, `contract`, `module ... implements`, `posting`, and
+ *   imports are added as further choices.
+ * - The head words other than `def` (`record`, `newtype`, `type`,
+ *   `property`, `implements`) are soft keywords in the compiler; here they
+ *   are keywords only where a declaration can start.
+ * - `_statement` splits into `_simple_statement` (one line, ends with
+ *   NEWLINE) and `_compound_statement` (header `:` block); `match` joins the
+ *   compound ones.
+ * - `expression` lists every expression form; primary expressions (atoms,
+ *   brackets such as lists, tuples and comprehensions, and postfix forms)
+ *   are separate. A comprehension's iterable and condition are
+ *   `_or_expression`s (everything but a conditional expression), as in the
+ *   compiler, so `for x in xs if p` reads `if p` as a filter.
+ * - `_type` is shared by parameter, return, and binding annotations.
+ *
+ * Indentation (INDENT/DEDENT/NEWLINE) and string contents come from the
+ * external scanner in `src/scanner.c`.
+ */
+
+const PREC = {
+  conditional: -1,
+  or: 1,
+  and: 2,
+  not: 3,
+  compare: 4,
+  additive: 5,
+  multiplicative: 6,
+  unary: 7,
+  power: 8,
+  call: 9,
+};
+
+/** One or more `rule`, separated by commas, with an optional trailing comma. */
+function sep1(rule, sep) {
+  return seq(rule, repeat(seq(sep, rule)));
+}
+
+function commaSep1(rule) {
+  return seq(rule, repeat(seq(',', rule)), optional(','));
+}
+
+function commaSep(rule) {
+  return optional(commaSep1(rule));
+}
+
+module.exports = grammar({
+  name: 'ouro',
+
+  externals: $ => [
+    $._newline,
+    $._indent,
+    $._dedent,
+    $._string_start,
+    $._fstring_start,
+    $.string_content,
+    $._string_end,
+  ],
+
+  extras: $ => [$.comment, /[ \t\f\r\n]/],
+
+  word: $ => $.identifier,
+
+  supertypes: $ => [$.expression],
+
+  rules: {
+    module: $ => repeat(choice($._import, $._declaration)),
+
+    // ----- imports --------------------------------------------------------
+
+    _import: $ => choice($.import_statement, $.import_from_statement),
+
+    /** `import a.b` */
+    import_statement: $ => seq(
+      'import',
+      field('module', $.dotted_name),
+      $._newline,
+    ),
+
+    /** `from a.b import x, y` */
+    import_from_statement: $ => seq(
+      'from',
+      field('module', $.dotted_name),
+      'import',
+      choice(
+        commaSep1(field('name', $.identifier)),
+        seq('(', commaSep1(field('name', $.identifier)), ')'),
+      ),
+      $._newline,
+    ),
+
+    dotted_name: $ => sep1($.identifier, '.'),
+
+    // ----- declarations -------------------------------------------------
+
+    _declaration: $ => choice(
+      $.function_definition,
+      $.record_definition,
+      $.enum_definition,
+      $.newtype_definition,
+      $.type_alias,
+      $.contract_definition,
+      $.module_definition,
+      $.posting_definition,
+      $.constant_definition,
+    ),
+
+    /** `NAME = e` or `NAME: T = e`, at top level or in a module/posting. */
+    constant_definition: $ => seq(
+      optional('private'),
+      field('name', $.identifier),
+      optional(seq(':', field('type', $._type))),
+      '=',
+      field('value', $.expression),
+      $._newline,
+    ),
+
+    /** `contract Name[T]:` + required constants, hook signatures, defaults. */
+    contract_definition: $ => seq(
+      'contract',
+      field('name', alias($.identifier, $.type_identifier)),
+      optional(field('type_parameters', $.type_parameters)),
+      ':',
+      field('body', $.contract_body),
+    ),
+
+    contract_body: $ => seq($._indent, repeat1($._contract_member), $._dedent),
+
+    _contract_member: $ => choice(
+      seq($.field_declaration, $._newline),
+      $.function_signature,
+      $.function_definition,
+    ),
+
+    /** A required hook: `def name(subject: T) -> str` with no body. */
+    function_signature: $ => seq(
+      'def',
+      field('name', $.identifier),
+      field('parameters', $.parameters),
+      '->',
+      field('return_type', $._type),
+      $._newline,
+    ),
+
+    /** `module Name implements Contract[T]:` + constants and hooks. */
+    module_definition: $ => seq(
+      'module',
+      field('name', alias($.identifier, $.type_identifier)),
+      field('relation', $.implements_clause),
+      ':',
+      field('body', $.implementation_body),
+    ),
+
+    /** `posting Name(Source):` + `id = "..."` and hooks. */
+    posting_definition: $ => seq(
+      'posting',
+      field('name', alias($.identifier, $.type_identifier)),
+      '(',
+      field('source', $._type),
+      ')',
+      ':',
+      field('body', $.implementation_body),
+    ),
+
+    implementation_body: $ => seq(
+      $._indent,
+      repeat1(choice($.constant_definition, $.function_definition)),
+      $._dedent,
+    ),
+
+    function_definition: $ => seq(
+      optional('private'),
+      'def',
+      field('name', $.identifier),
+      optional(field('type_parameters', $.type_parameters)),
+      field('parameters', $.parameters),
+      optional(seq('->', field('return_type', $._type))),
+      ':',
+      field('body', $.block),
+    ),
+
+    /** `[T]`, `[A, B]`, `[T: Eq]` after a `def`, `record` or `enum` name. */
+    type_parameters: $ => seq('[', commaSep1($.type_parameter), ']'),
+
+    type_parameter: $ => seq(
+      field('name', alias($.identifier, $.type_identifier)),
+      optional(seq(':', field('bound', $._type))),
+    ),
+
+    parameters: $ => seq('(', commaSep($.parameter), ')'),
+
+    /** `name: T`; a method's `self` has no type. */
+    parameter: $ => seq(
+      field('name', $.identifier),
+      optional(seq(':', field('type', $._type))),
+    ),
+
+    /** `record Name:` / `record Name implements Eq:` + members. */
+    record_definition: $ => seq(
+      optional('private'),
+      'record',
+      field('name', alias($.identifier, $.type_identifier)),
+      optional(field('type_parameters', $.type_parameters)),
+      optional(field('relation', $.implements_clause)),
+      ':',
+      field('body', $.record_body),
+    ),
+
+    /** `enum Name[T]:` / `enum Name implements Eq:` + cases. */
+    enum_definition: $ => seq(
+      optional('private'),
+      'enum',
+      field('name', alias($.identifier, $.type_identifier)),
+      optional(field('type_parameters', $.type_parameters)),
+      optional(field('relation', $.implements_clause)),
+      ':',
+      field('body', $.enum_body),
+    ),
+
+    enum_body: $ => seq($._indent, repeat1($.enum_case), $._dedent),
+
+    /** `Empty` or `Circle(radius: int, ...)`. */
+    enum_case: $ => seq(
+      field('name', $.identifier),
+      optional(field('fields', $.case_fields)),
+      $._newline,
+    ),
+
+    case_fields: $ => seq('(', commaSep($.case_field), ')'),
+
+    case_field: $ => seq(
+      field('name', $.identifier),
+      ':',
+      field('type', $._type),
+    ),
+
+    implements_clause: $ => seq('implements', field('target', $._type)),
+
+    record_body: $ => seq($._indent, repeat1($._record_member), $._dedent),
+
+    _record_member: $ => choice(
+      seq($.field_declaration, $._newline),
+      $.function_definition,
+      $.property_definition,
+    ),
+
+    /** `name: T` or `name: T = default`. */
+    field_declaration: $ => seq(
+      optional('private'),
+      field('name', $.identifier),
+      ':',
+      field('type', $._type),
+      optional(seq('=', field('default', $.expression))),
+    ),
+
+    property_definition: $ => seq(
+      optional('private'),
+      'property',
+      field('name', $.identifier),
+      field('parameters', $.parameters),
+      '->',
+      field('return_type', $._type),
+      ':',
+      field('body', $.block),
+    ),
+
+    /** `newtype InvoiceId = str` */
+    newtype_definition: $ => seq(
+      optional('private'),
+      'newtype',
+      field('name', alias($.identifier, $.type_identifier)),
+      '=',
+      field('value', $._type),
+      $._newline,
+    ),
+
+    /** `type Cents = int` */
+    type_alias: $ => seq(
+      optional('private'),
+      'type',
+      field('name', alias($.identifier, $.type_identifier)),
+      '=',
+      field('value', $._type),
+      $._newline,
+    ),
+
+    // ----- types --------------------------------------------------------
+
+    _type: $ => choice($._primary_type, $.union_type),
+
+    _primary_type: $ => choice(
+      alias($.identifier, $.type_identifier),
+      $.generic_type,
+      $.none,
+    ),
+
+    /** `int | None`, `A | B | C`: flat, like the compiler's AST. */
+    union_type: $ => seq($._primary_type, repeat1(seq('|', $._primary_type))),
+
+    /** `Name[T, ...]`. */
+    generic_type: $ => seq(
+      field('name', alias($.identifier, $.type_identifier)),
+      field('arguments', $.type_arguments),
+    ),
+
+    type_arguments: $ => seq('[', commaSep1($._type), ']'),
+
+    // ----- blocks and statements ----------------------------------------
+
+    block: $ => seq($._indent, repeat1($._statement), $._dedent),
+
+    _statement: $ => choice($._simple_statement, $._compound_statement),
+
+    _simple_statement: $ => seq(
+      choice(
+        $.binding,
+        $.return_statement,
+        $.pass_statement,
+        $.expression_statement,
+      ),
+      $._newline,
+    ),
+
+    _compound_statement: $ => choice(
+      $.if_statement,
+      $.match_statement,
+      $.except_binding,
+    ),
+
+    /** `x = e`, `x: T = e`, `_ = e`. */
+    binding: $ => seq(
+      field('name', $.identifier),
+      optional(seq(':', field('type', $._type))),
+      '=',
+      field('value', $.expression),
+    ),
+
+    /**
+     * `x = e except err:` + block, or `x = e except: return None` on one
+     * line. The clause's own statement or block ends the line.
+     */
+    except_binding: $ => seq(
+      field('name', $.identifier),
+      optional(seq(':', field('type', $._type))),
+      '=',
+      field('value', $.expression),
+      field('except', $.except_clause),
+    ),
+
+    except_clause: $ => seq(
+      'except',
+      optional(field('name', $.identifier)),
+      ':',
+      choice(
+        field('body', $.block),
+        seq(field('body', $._simple_statement)),
+      ),
+    ),
+
+    return_statement: $ => seq('return', optional(field('value', $.expression))),
+
+    pass_statement: _ => 'pass',
+
+    expression_statement: $ => $.expression,
+
+    if_statement: $ => seq(
+      'if',
+      field('condition', $.expression),
+      ':',
+      field('consequence', $.block),
+      repeat(field('alternative', $.elif_clause)),
+      optional(field('alternative', $.else_clause)),
+    ),
+
+    elif_clause: $ => seq(
+      'elif',
+      field('condition', $.expression),
+      ':',
+      field('consequence', $.block),
+    ),
+
+    else_clause: $ => seq('else', ':', field('body', $.block)),
+
+    match_statement: $ => seq(
+      'match',
+      field('subject', $.expression),
+      ':',
+      field('body', $.match_body),
+    ),
+
+    match_body: $ => seq($._indent, repeat1($.case_clause), $._dedent),
+
+    case_clause: $ => seq(
+      'case',
+      field('pattern', $._pattern),
+      optional(field('guard', $.guard)),
+      ':',
+      field('body', $.block),
+    ),
+
+    guard: $ => seq('if', field('condition', $.expression)),
+
+    // ----- patterns -----------------------------------------------------
+
+    _pattern: $ => choice($.as_pattern, $.or_pattern, $._closed_pattern),
+
+    /** `p as name` */
+    as_pattern: $ => seq(
+      choice($.or_pattern, $._closed_pattern),
+      'as',
+      field('alias', $.identifier),
+    ),
+
+    /** `1 | 2 | 3`: flat. */
+    or_pattern: $ => seq(
+      $._closed_pattern,
+      repeat1(seq('|', $._closed_pattern)),
+    ),
+
+    // A bare name is a binding or `_`, or a unit case when capitalized (the
+    // highlight query tells them apart).
+    _closed_pattern: $ => choice(
+      $.identifier,
+      $.integer,
+      $.float,
+      $.negative_pattern,
+      $.string,
+      $.true,
+      $.false,
+      $.none,
+      $.constructor_pattern,
+      $.tuple_pattern,
+      $.list_pattern,
+      $.parenthesized_pattern,
+    ),
+
+    negative_pattern: $ => seq('-', choice($.integer, $.float)),
+
+    /** `Circle(r)`, `Move(dx=dx, dy=0)`, `Empty()`. */
+    constructor_pattern: $ => seq(
+      field('name', $.identifier),
+      field('arguments', $.pattern_arguments),
+    ),
+
+    pattern_arguments: $ => seq(
+      '(',
+      commaSep(choice($._pattern, $.keyword_pattern)),
+      ')',
+    ),
+
+    keyword_pattern: $ => seq(
+      field('name', $.identifier),
+      '=',
+      field('pattern', $._pattern),
+    ),
+
+    /** `(a, b)`: at least two elements. */
+    tuple_pattern: $ => seq(
+      '(',
+      $._pattern,
+      repeat1(seq(',', $._pattern)),
+      optional(','),
+      ')',
+    ),
+
+    /** `[]`, `[a, b]`, `[first, *rest]`, `[*_]`. */
+    list_pattern: $ => seq(
+      '[',
+      commaSep(choice($._pattern, $.rest_pattern)),
+      ']',
+    ),
+
+    rest_pattern: $ => seq('*', field('name', $.identifier)),
+
+    parenthesized_pattern: $ => seq('(', $._pattern, ')'),
+
+    // ----- expressions --------------------------------------------------
+
+    expression: $ => choice(
+      $.conditional_expression,
+      $._or_expression,
+    ),
+
+    _or_expression: $ => choice(
+      $.boolean_operator,
+      $.not_operator,
+      $.comparison_operator,
+      $.binary_operator,
+      $.unary_operator,
+      $._primary_expression,
+    ),
+
+    _primary_expression: $ => choice(
+      $.identifier,
+      $.integer,
+      $.float,
+      $.true,
+      $.false,
+      $.none,
+      $.string,
+      $.fstring,
+      $.parenthesized_expression,
+      $.list,
+      $.tuple,
+      $.list_comprehension,
+      $.call,
+      $.attribute,
+      $.subscript,
+    ),
+
+    /** `then if condition else otherwise` (right-associative). */
+    conditional_expression: $ => prec.right(PREC.conditional, seq(
+      field('consequence', $.expression),
+      'if',
+      field('condition', $.expression),
+      'else',
+      field('alternative', $.expression),
+    )),
+
+    boolean_operator: $ => choice(
+      prec.left(PREC.or, seq(
+        field('left', $.expression),
+        field('operator', 'or'),
+        field('right', $.expression),
+      )),
+      prec.left(PREC.and, seq(
+        field('left', $.expression),
+        field('operator', 'and'),
+        field('right', $.expression),
+      )),
+    ),
+
+    not_operator: $ => prec(PREC.not, seq('not', field('argument', $.expression))),
+
+    // The compiler rejects chained comparisons with a guiding error; the
+    // editor grammar accepts them so highlighting stays intact.
+    comparison_operator: $ => prec.left(PREC.compare, seq(
+      field('left', $.expression),
+      field('operator', choice('==', '!=', '<', '<=', '>', '>=', 'is', seq('is', 'not'), 'in', seq('not', 'in'))),
+      field('right', $.expression),
+    )),
+
+    binary_operator: $ => {
+      const table = [
+        [prec.left, PREC.additive, choice('+', '-')],
+        [prec.left, PREC.multiplicative, choice('*', '/', '//', '%')],
+        [prec.right, PREC.power, '**'],
+      ];
+      return choice(...table.map(([assoc, p, op]) => assoc(p, seq(
+        field('left', $.expression),
+        field('operator', op),
+        field('right', $.expression),
+      ))));
+    },
+
+    unary_operator: $ => prec(PREC.unary, seq(
+      field('operator', '-'),
+      field('argument', $.expression),
+    )),
+
+    parenthesized_expression: $ => seq('(', $.expression, ')'),
+
+    /** `[a, b, c]`, `[]`. */
+    list: $ => seq('[', commaSep($.expression), ']'),
+
+    /** `(a, b)`: at least two elements. */
+    tuple: $ => seq(
+      '(',
+      $.expression,
+      repeat1(seq(',', $.expression)),
+      optional(','),
+      ')',
+    ),
+
+    /** `[f(x) for x in xs if p(x) for y in ys]`. */
+    list_comprehension: $ => seq(
+      '[',
+      field('body', $.expression),
+      $.for_in_clause,
+      repeat(choice($.for_in_clause, $.if_clause)),
+      ']',
+    ),
+
+    // The clauses outrank `expression`, so the `if` after an iterable or a
+    // condition starts a filter, never a conditional expression.
+    for_in_clause: $ => prec(1, seq(
+      'for',
+      field('left', $.identifier),
+      'in',
+      field('right', $._or_expression),
+    )),
+
+    if_clause: $ => prec(1, seq('if', $._or_expression)),
+
+    call: $ => prec(PREC.call, seq(
+      field('function', $._primary_expression),
+      field('arguments', $.argument_list),
+    )),
+
+    argument_list: $ => seq(
+      '(',
+      commaSep(choice($.expression, $.keyword_argument)),
+      ')',
+    ),
+
+    keyword_argument: $ => seq(
+      field('name', $.identifier),
+      '=',
+      field('value', $.expression),
+    ),
+
+    attribute: $ => prec(PREC.call, seq(
+      field('object', $._primary_expression),
+      '.',
+      field('attribute', $.identifier),
+    )),
+
+    subscript: $ => prec(PREC.call, seq(
+      field('value', $._primary_expression),
+      '[',
+      field('index', $.expression),
+      ']',
+    )),
+
+    // ----- literals -----------------------------------------------------
+
+    identifier: _ => /[_\p{XID_Start}][_\p{XID_Continue}]*/,
+
+    integer: _ => token(choice(
+      /0[xX][0-9a-fA-F_]+/,
+      /0[oO][0-7_]+/,
+      /0[bB][01_]+/,
+      /[0-9][0-9_]*/,
+    )),
+
+    float: _ => token(choice(
+      /[0-9][0-9_]*\.[0-9][0-9_]*([eE][+-]?[0-9][0-9_]*)?/,
+      /[0-9][0-9_]*[eE][+-]?[0-9][0-9_]*/,
+    )),
+
+    true: _ => 'True',
+    false: _ => 'False',
+    none: _ => 'None',
+
+    // Strings end on the line they start. The scanner produces the quotes
+    // and the literal runs; escapes and f-string interpolations are lexed
+    // here.
+    string: $ => seq(
+      $._string_start,
+      repeat(choice($.string_content, $.escape_sequence)),
+      $._string_end,
+    ),
+
+    /** `f"..."`; `{{` and `}}` are part of `string_content`. */
+    fstring: $ => seq(
+      $._fstring_start,
+      repeat(choice($.string_content, $.escape_sequence, $.interpolation)),
+      $._string_end,
+    ),
+
+    interpolation: $ => seq(
+      '{',
+      field('expression', $.expression),
+      optional(seq(':', field('format_spec', $.format_spec))),
+      '}',
+    ),
+
+    /** The literal text of a format spec such as `>8,` (JC-002). The
+     * compiler checks it; here it is one token. */
+    format_spec: _ => token.immediate(/[^{}"'\n]+/),
+
+    escape_sequence: _ => token.immediate(prec(1, choice(
+      /\\x[0-9a-fA-F]{2}/,
+      /\\u[0-9a-fA-F]{4}/,
+      /\\U[0-9a-fA-F]{8}/,
+      /\\[ntr0abfv\\'"]/,
+    ))),
+
+    comment: _ => token(seq('#', /.*/)),
+  },
+});

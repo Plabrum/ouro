@@ -1,0 +1,222 @@
+================================================================================
+Bindings and discards
+================================================================================
+
+def main() -> None:
+    x = 1
+    y: int | None = None
+    _ = f(x)
+
+--------------------------------------------------------------------------------
+
+(module
+  (function_definition
+    (identifier)
+    (parameters)
+    (none)
+    (block
+      (binding
+        (identifier)
+        (integer))
+      (binding
+        (identifier)
+        (union_type
+          (type_identifier)
+          (none))
+        (none))
+      (binding
+        (identifier)
+        (call
+          (identifier)
+          (argument_list
+            (identifier)))))))
+
+================================================================================
+Return with and without a value
+================================================================================
+
+def f(n: int) -> None:
+    if n > 0:
+        return
+    return
+
+--------------------------------------------------------------------------------
+
+(module
+  (function_definition
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (none)
+    (block
+      (if_statement
+        (comparison_operator
+          (identifier)
+          (integer))
+        (block
+          (return_statement)))
+      (return_statement))))
+
+================================================================================
+If, elif, else
+================================================================================
+
+def classify(n: int) -> str:
+    if n < 0:
+        return "negative"
+    elif n == 0:
+        return "zero"
+    elif n < 10:
+        return "small"
+    else:
+        return "large"
+
+--------------------------------------------------------------------------------
+
+(module
+  (function_definition
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (block
+      (if_statement
+        (comparison_operator
+          (identifier)
+          (integer))
+        (block
+          (return_statement
+            (string
+              (string_content))))
+        (elif_clause
+          (comparison_operator
+            (identifier)
+            (integer))
+          (block
+            (return_statement
+              (string
+                (string_content)))))
+        (elif_clause
+          (comparison_operator
+            (identifier)
+            (integer))
+          (block
+            (return_statement
+              (string
+                (string_content)))))
+        (else_clause
+          (block
+            (return_statement
+              (string
+                (string_content)))))))))
+
+================================================================================
+Nested blocks and dedent by two levels
+================================================================================
+
+def f(x: int | None, y: int | None) -> int:
+    if x is not None:
+        if y is not None:
+            return x + y
+    return 0
+
+
+def g() -> None:
+    pass
+
+--------------------------------------------------------------------------------
+
+(module
+  (function_definition
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (union_type
+          (type_identifier)
+          (none)))
+      (parameter
+        (identifier)
+        (union_type
+          (type_identifier)
+          (none))))
+    (type_identifier)
+    (block
+      (if_statement
+        (comparison_operator
+          (identifier)
+          (none))
+        (block
+          (if_statement
+            (comparison_operator
+              (identifier)
+              (none))
+            (block
+              (return_statement
+                (binary_operator
+                  (identifier)
+                  (identifier)))))))
+      (return_statement
+        (integer))))
+  (function_definition
+    (identifier)
+    (parameters)
+    (none)
+    (block
+      (pass_statement))))
+
+================================================================================
+Expression statements
+================================================================================
+
+def main() -> None:
+    print("hi")
+    report(500)
+
+--------------------------------------------------------------------------------
+
+(module
+  (function_definition
+    (identifier)
+    (parameters)
+    (none)
+    (block
+      (expression_statement
+        (call
+          (identifier)
+          (argument_list
+            (string
+              (string_content)))))
+      (expression_statement
+        (call
+          (identifier)
+          (argument_list
+            (integer)))))))
+
+================================================================================
+Parenthesized imports
+================================================================================
+
+from ledger import (
+    Account,
+    Ledger,
+)
+from m import (a, b)
+
+--------------------------------------------------------------------------------
+
+(module
+  (import_from_statement
+    (dotted_name
+      (identifier))
+    (identifier)
+    (identifier))
+  (import_from_statement
+    (dotted_name
+      (identifier))
+    (identifier)
+    (identifier)))

@@ -1,0 +1,40 @@
+def describe(first_name: str, last_name: str, age: int, city: str, country: str) -> str:
+    return f"{first_name} {last_name}"
+
+
+def very_long_function_name_for_testing(
+    first_parameter: int,
+    second_parameter: int,
+) -> int:
+    return first_parameter
+
+
+def main() -> None:
+    print(describe("Ada", "Lovelace", 36, "London", "United Kingdom of Great Britain"))
+    total = very_long_function_name_for_testing(
+        first_parameter=1000000,
+        second_parameter=2,
+    )
+    nested = describe(
+        describe("a", "b", 1, "c", "d"),
+        "Lovelace",
+        36,
+        "London",
+        "United Kingdom",
+    )
+    print(describe("Ada", "Lovelace", 36, "London", "UK"))
+    value = (
+        first_value_with_long_name
+        + second_value_with_long_name * third_value_with_long_name
+        - 1
+    )
+    choice = (
+        some_long_condition_name_here_aaaa
+        if another_long_condition_name
+        else fallback_value_bbbbbbb
+    )
+    flag = check(
+        alpha_value_number_one and beta_value_number_two
+        or gamma_value_number_three_long,
+    )
+    short = f(1, 2)

@@ -1,0 +1,17 @@
+enum Expr:
+    Num(value: int)
+    Bin(op: str, left: Expr, right: Expr)
+    Neg(inner: Expr)
+
+def total(e: Expr) -> Result[int, str]:
+    match e:
+        case Num(value):
+            return Ok(value)
+        case Neg(inner):
+            return total(inner)
+        case Bin(op, left,
+            a = total(left) except err:
+                return Err(err)
+            b = total(right) except err:
+                return Err(err)
+            return Ok(a + b)

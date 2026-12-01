@@ -1,0 +1,4 @@
+# `0` is for `int` only.
+def main() -> None:
+    s = "7"
+    print(f"{s:03}")

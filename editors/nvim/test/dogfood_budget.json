@@ -1,0 +1,118 @@
+{
+  "calc/main.ouro": {
+    "cascades": 0,
+    "max_diagnostics": 2
+  },
+  "collatz/main.ouro": {
+    "cascades": 0,
+    "max_diagnostics": 2
+  },
+  "interest/main.ouro": {
+    "cascades": 0,
+    "max_diagnostics": 3
+  },
+  "ledger/invoices.ouro": {
+    "cascades": 0,
+    "max_diagnostics": 2
+  },
+  "ledger/ledger.ouro": {
+    "cascades": 0,
+    "max_diagnostics": 2
+  },
+  "ledger/main.ouro": {
+    "cascades": 0,
+    "max_diagnostics": 7
+  },
+  "life/main.ouro": {
+    "cascades": 0,
+    "max_diagnostics": 2
+  },
+  "orders/main.ouro": {
+    "cascades": 0,
+    "max_diagnostics": 5
+  },
+  "orders/model.ouro": {
+    "cascades": 0,
+    "max_diagnostics": 2
+  },
+  "orders/pricing.ouro": {
+    "cascades": 0,
+    "max_diagnostics": 2
+  },
+  "orders/rules.ouro": {
+    "cascades": 0,
+    "max_diagnostics": 2
+  },
+  "primes/main.ouro": {
+    "cascades": 0,
+    "max_diagnostics": 2
+  },
+  "grades/main.ouro": {
+    "cascades": 0,
+    "max_diagnostics": 5
+  },
+  "report/main.ouro": {
+    "cascades": 0,
+    "max_diagnostics": 6
+  },
+  "parse/evaluator.ouro": {
+    "cascades": 0,
+    "max_diagnostics": 4
+  },
+  "parse/lexer.ouro": {
+    "cascades": 0,
+    "max_diagnostics": 2
+  },
+  "parse/main.ouro": {
+    "cascades": 0,
+    "max_diagnostics": 5
+  },
+  "parse/parser.ouro": {
+    "cascades": 0,
+    "max_diagnostics": 3
+  },
+  "parse/syntax.ouro": {
+    "cascades": 0,
+    "max_diagnostics": 2
+  },
+  "payroll/cents.ouro": {
+    "cascades": 0,
+    "max_diagnostics": 1
+  },
+  "payroll/deductions.ouro": {
+    "cascades": 0,
+    "max_diagnostics": 3
+  },
+  "payroll/main.ouro": {
+    "cascades": 0,
+    "max_diagnostics": 6
+  },
+  "maze/main.ouro": {
+    "cascades": 0,
+    "max_diagnostics": 3
+  },
+  "payroll/model.ouro": {
+    "cascades": 0,
+    "max_diagnostics": 3
+  },
+  "payroll/rules.ouro": {
+    "cascades": 0,
+    "max_diagnostics": 6
+  },
+  "todo/main.ouro": {
+    "cascades": 0,
+    "max_diagnostics": 4
+  },
+  "todo/stack.ouro": {
+    "cascades": 0,
+    "max_diagnostics": 3
+  },
+  "todo/table.ouro": {
+    "cascades": 0,
+    "max_diagnostics": 2
+  },
+  "todo/todo.ouro": {
+    "cascades": 0,
+    "max_diagnostics": 6
+  }
+}

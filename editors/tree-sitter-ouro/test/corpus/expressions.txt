@@ -1,0 +1,348 @@
+================================================================================
+Arithmetic precedence
+================================================================================
+
+def f() -> None:
+    _ = a + b * c - d // e % g
+    _ = -2 ** 2
+    _ = a ** b ** c
+    _ = 2 ** -1
+
+--------------------------------------------------------------------------------
+
+(module
+  (function_definition
+    (identifier)
+    (parameters)
+    (none)
+    (block
+      (binding
+        (identifier)
+        (binary_operator
+          (binary_operator
+            (identifier)
+            (binary_operator
+              (identifier)
+              (identifier)))
+          (binary_operator
+            (binary_operator
+              (identifier)
+              (identifier))
+            (identifier))))
+      (binding
+        (identifier)
+        (unary_operator
+          (binary_operator
+            (integer)
+            (integer))))
+      (binding
+        (identifier)
+        (binary_operator
+          (identifier)
+          (binary_operator
+            (identifier)
+            (identifier))))
+      (binding
+        (identifier)
+        (binary_operator
+          (integer)
+          (unary_operator
+            (integer)))))))
+
+================================================================================
+Boolean and comparison precedence
+================================================================================
+
+def f() -> None:
+    _ = a == b or not c and d < e
+    _ = x is None
+    _ = x is not None
+
+--------------------------------------------------------------------------------
+
+(module
+  (function_definition
+    (identifier)
+    (parameters)
+    (none)
+    (block
+      (binding
+        (identifier)
+        (boolean_operator
+          (comparison_operator
+            (identifier)
+            (identifier))
+          (boolean_operator
+            (not_operator
+              (identifier))
+            (comparison_operator
+              (identifier)
+              (identifier)))))
+      (binding
+        (identifier)
+        (comparison_operator
+          (identifier)
+          (none)))
+      (binding
+        (identifier)
+        (comparison_operator
+          (identifier)
+          (none))))))
+
+================================================================================
+Conditional expressions are right-associative
+================================================================================
+
+def f() -> None:
+    _ = "A" if s >= 90 else "B" if s >= 80 else "C"
+
+--------------------------------------------------------------------------------
+
+(module
+  (function_definition
+    (identifier)
+    (parameters)
+    (none)
+    (block
+      (binding
+        (identifier)
+        (conditional_expression
+          (string
+            (string_content))
+          (comparison_operator
+            (identifier)
+            (integer))
+          (conditional_expression
+            (string
+              (string_content))
+            (comparison_operator
+              (identifier)
+              (integer))
+            (string
+              (string_content))))))))
+
+================================================================================
+Calls, keyword arguments, attributes, and subscripts
+================================================================================
+
+def f() -> None:
+    _ = g(1, b=2, c=h(3))
+    _ = a.b.c(d)[0]
+    _ = (a + b) * c
+
+--------------------------------------------------------------------------------
+
+(module
+  (function_definition
+    (identifier)
+    (parameters)
+    (none)
+    (block
+      (binding
+        (identifier)
+        (call
+          (identifier)
+          (argument_list
+            (integer)
+            (keyword_argument
+              (identifier)
+              (integer))
+            (keyword_argument
+              (identifier)
+              (call
+                (identifier)
+                (argument_list
+                  (integer)))))))
+      (binding
+        (identifier)
+        (subscript
+          (call
+            (attribute
+              (attribute
+                (identifier)
+                (identifier))
+              (identifier))
+            (argument_list
+              (identifier)))
+          (integer)))
+      (binding
+        (identifier)
+        (binary_operator
+          (parenthesized_expression
+            (binary_operator
+              (identifier)
+              (identifier)))
+          (identifier))))))
+
+================================================================================
+Number literals
+================================================================================
+
+def f() -> None:
+    _ = 1_000_000
+    _ = 0x1F
+    _ = 0o17
+    _ = 0b1010
+    _ = 1.5
+    _ = 1.5e3
+    _ = 2e-3
+    _ = -9223372036854775808
+
+--------------------------------------------------------------------------------
+
+(module
+  (function_definition
+    (identifier)
+    (parameters)
+    (none)
+    (block
+      (binding
+        (identifier)
+        (integer))
+      (binding
+        (identifier)
+        (integer))
+      (binding
+        (identifier)
+        (integer))
+      (binding
+        (identifier)
+        (integer))
+      (binding
+        (identifier)
+        (float))
+      (binding
+        (identifier)
+        (float))
+      (binding
+        (identifier)
+        (float))
+      (binding
+        (identifier)
+        (unary_operator
+          (integer))))))
+
+================================================================================
+Constants
+================================================================================
+
+def f() -> None:
+    _ = True
+    _ = False
+    _ = None
+
+--------------------------------------------------------------------------------
+
+(module
+  (function_definition
+    (identifier)
+    (parameters)
+    (none)
+    (block
+      (binding
+        (identifier)
+        (true))
+      (binding
+        (identifier)
+        (false))
+      (binding
+        (identifier)
+        (none)))))
+
+================================================================================
+Implicit line joining inside brackets
+================================================================================
+
+def main() -> None:
+    message = greet(
+        "Ouro",
+        3,
+    )
+    total = (1 +
+             2)
+
+--------------------------------------------------------------------------------
+
+(module
+  (function_definition
+    (identifier)
+    (parameters)
+    (none)
+    (block
+      (binding
+        (identifier)
+        (call
+          (identifier)
+          (argument_list
+            (string
+              (string_content))
+            (integer))))
+      (binding
+        (identifier)
+        (parenthesized_expression
+          (binary_operator
+            (integer)
+            (integer)))))))
+
+================================================================================
+Membership tests
+================================================================================
+
+def main() -> None:
+    a = (r, c) in alive
+    b = 3 not in xs
+    c = [x for x in xs if x not in ys]
+    d = 1 if n + 1 in xs else 0
+    e = join(["a"], ", ")
+
+--------------------------------------------------------------------------------
+
+(module
+  (function_definition
+    (identifier)
+    (parameters)
+    (none)
+    (block
+      (binding
+        (identifier)
+        (comparison_operator
+          (tuple
+            (identifier)
+            (identifier))
+          (identifier)))
+      (binding
+        (identifier)
+        (comparison_operator
+          (integer)
+          (identifier)))
+      (binding
+        (identifier)
+        (list_comprehension
+          (identifier)
+          (for_in_clause
+            (identifier)
+            (identifier))
+          (if_clause
+            (comparison_operator
+              (identifier)
+              (identifier)))))
+      (binding
+        (identifier)
+        (conditional_expression
+          (integer)
+          (comparison_operator
+            (binary_operator
+              (identifier)
+              (integer))
+            (identifier))
+          (integer)))
+      (binding
+        (identifier)
+        (call
+          (identifier)
+          (argument_list
+            (list
+              (string
+                (string_content)))
+            (string
+              (string_content))))))))

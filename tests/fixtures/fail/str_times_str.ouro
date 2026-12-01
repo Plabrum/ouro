@@ -1,0 +1,4 @@
+# `str * str` is rejected with the repetition note (JC-018).
+def main() -> None:
+    s = "ab"
+    print(s * s)

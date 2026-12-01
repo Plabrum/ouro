@@ -1,0 +1,210 @@
+================================================================================
+List and tuple literals
+================================================================================
+
+def main() -> None:
+    a = [1, 2, 3]
+    b = []
+    c = (1, "a")
+    d = (1, 2,)
+    e = [[1], []]
+    f: list[tuple[int, str]] = [(1, "a")]
+
+--------------------------------------------------------------------------------
+
+(module
+  (function_definition
+    (identifier)
+    (parameters)
+    (none)
+    (block
+      (binding
+        (identifier)
+        (list
+          (integer)
+          (integer)
+          (integer)))
+      (binding
+        (identifier)
+        (list))
+      (binding
+        (identifier)
+        (tuple
+          (integer)
+          (string
+            (string_content))))
+      (binding
+        (identifier)
+        (tuple
+          (integer)
+          (integer)))
+      (binding
+        (identifier)
+        (list
+          (list
+            (integer))
+          (list)))
+      (binding
+        (identifier)
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (generic_type
+              (type_identifier)
+              (type_arguments
+                (type_identifier)
+                (type_identifier)))))
+        (list
+          (tuple
+            (integer)
+            (string
+              (string_content))))))))
+
+================================================================================
+Comprehensions
+================================================================================
+
+def main() -> None:
+    a = [x * 2 for x in xs]
+    b = [x for x in xs if x > 1 if x < 9]
+    c = [(x, y) for x in xs for y in ys if x != y]
+    d = [x for x in xs if x is not None]
+    e = [x for x in (a if p else b)]
+    g = [x if x > 1 else 0 for x in xs]
+    h = [[r * c for c in cs] for r in rs]
+
+--------------------------------------------------------------------------------
+
+(module
+  (function_definition
+    (identifier)
+    (parameters)
+    (none)
+    (block
+      (binding
+        (identifier)
+        (list_comprehension
+          (binary_operator
+            (identifier)
+            (integer))
+          (for_in_clause
+            (identifier)
+            (identifier))))
+      (binding
+        (identifier)
+        (list_comprehension
+          (identifier)
+          (for_in_clause
+            (identifier)
+            (identifier))
+          (if_clause
+            (comparison_operator
+              (identifier)
+              (integer)))
+          (if_clause
+            (comparison_operator
+              (identifier)
+              (integer)))))
+      (binding
+        (identifier)
+        (list_comprehension
+          (tuple
+            (identifier)
+            (identifier))
+          (for_in_clause
+            (identifier)
+            (identifier))
+          (for_in_clause
+            (identifier)
+            (identifier))
+          (if_clause
+            (comparison_operator
+              (identifier)
+              (identifier)))))
+      (binding
+        (identifier)
+        (list_comprehension
+          (identifier)
+          (for_in_clause
+            (identifier)
+            (identifier))
+          (if_clause
+            (comparison_operator
+              (identifier)
+              (none)))))
+      (binding
+        (identifier)
+        (list_comprehension
+          (identifier)
+          (for_in_clause
+            (identifier)
+            (parenthesized_expression
+              (conditional_expression
+                (identifier)
+                (identifier)
+                (identifier))))))
+      (binding
+        (identifier)
+        (list_comprehension
+          (conditional_expression
+            (identifier)
+            (comparison_operator
+              (identifier)
+              (integer))
+            (integer))
+          (for_in_clause
+            (identifier)
+            (identifier))))
+      (binding
+        (identifier)
+        (list_comprehension
+          (list_comprehension
+            (binary_operator
+              (identifier)
+              (identifier))
+            (for_in_clause
+              (identifier)
+              (identifier)))
+          (for_in_clause
+            (identifier)
+            (identifier)))))))
+
+================================================================================
+Multi-line list and comprehension
+================================================================================
+
+def main() -> None:
+    a = [
+        1,
+        2,
+    ]
+    b = [
+        x
+        for x in xs
+        if x > 1
+    ]
+
+--------------------------------------------------------------------------------
+
+(module
+  (function_definition
+    (identifier)
+    (parameters)
+    (none)
+    (block
+      (binding
+        (identifier)
+        (list
+          (integer)
+          (integer)))
+      (binding
+        (identifier)
+        (list_comprehension
+          (identifier)
+          (for_in_clause
+            (identifier)
+            (identifier))
+          (if_clause
+            (comparison_operator
+              (identifier)
+              (integer))))))))
