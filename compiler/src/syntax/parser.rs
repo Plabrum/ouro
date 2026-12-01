@@ -107,7 +107,17 @@ fn check_nesting(src: &str, module: &Module) -> Vec<Diagnostic> {
                 Node::Stmt(s) => match &s.kind {
                     StmtKind::Let { value: e, .. }
                     | StmtKind::Return(Some(e))
+                    | StmtKind::Raise(Some(e))
                     | StmtKind::Expr(e) => stack.push((Node::Expr(e), d, s.span)),
+                    StmtKind::Try { body, arms, .. } => {
+                        stack.extend(body.stmts.iter().map(|s| (Node::Stmt(s), d, s.span)));
+                        for arm in arms {
+                            if let Some(g) = &arm.guard {
+                                stack.push((Node::Expr(g), d, s.span));
+                            }
+                            stack.extend(arm.body.stmts.iter().map(|s| (Node::Stmt(s), d, s.span)));
+                        }
+                    }
                     StmtKind::If {
                         branches,
                         else_body,
@@ -129,7 +139,10 @@ fn check_nesting(src: &str, module: &Module) -> Vec<Diagnostic> {
                             stack.extend(arm.body.stmts.iter().map(|s| (Node::Stmt(s), d, s.span)));
                         }
                     }
-                    StmtKind::Return(None) | StmtKind::Pass | StmtKind::Error => {}
+                    StmtKind::Return(None)
+                    | StmtKind::Raise(None)
+                    | StmtKind::Pass
+                    | StmtKind::Error => {}
                 },
                 Node::Expr(e) => {
                     let kids: Vec<&Expr> = match &e.kind {
@@ -243,12 +256,7 @@ fn reserved_message(word: &str) -> String {
         "global" | "nonlocal" => {
             format!("`{word}` doesn't exist in Ouro; bindings are immutable, so pass values as arguments and return new ones")
         }
-        "try" | "except" | "finally" => {
-            format!(
-                "`{word}` doesn't exist in Ouro; operations that can fail return a `Result` value"
-            )
-        }
-        "raise" => "`raise` doesn't exist in Ouro; return an error value (`Result`) instead".into(),
+        "finally" => "`finally` doesn't exist in Ouro; errors return early instead of unwinding, so there is nothing to clean up on the way out".into(),
         "del" => "`del` doesn't exist in Ouro; bindings are immutable".into(),
         "yield" => "`yield` doesn't exist in Ouro; return a list instead".into(),
         "with" => "`with` doesn't exist in Ouro".into(),
@@ -417,19 +425,27 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// An `except` that is neither after a binding nor in a `try`.
+    fn stray_except(&mut self) -> Recover {
+        let r = self.error_here("`except` can only follow a binding: `x = expr except: ...`");
+        if let Some(d) = self.diags.pop() {
+            self.diags.push(
+                d.with_note(
+                    "bind the value first (`x = expr except: ...`), then use `x` where you need it",
+                )
+                .with_note("or put the code that can fail in a `try:` block"),
+            );
+        }
+        r
+    }
+
     fn expected(&mut self, what: &str) -> Recover {
         let found = self.describe();
         let adjacent = matches!(self.peek(), T::Str(_) | T::FStr(_))
             && self.pos > 0
             && matches!(self.tokens[self.pos - 1].kind, T::Str(_) | T::FStr(_));
-        if matches!(self.peek(), T::Reserved("except")) {
-            let r = self.error_here("`except` can only follow a binding: `x = expr except: ...`");
-            if let Some(d) = self.diags.pop() {
-                self.diags.push(d.with_note(
-                    "bind the value first (`x = expr except: ...`), then use `x` where you need it",
-                ));
-            }
-            return r;
+        if self.at(&T::Except) {
+            return self.stray_except();
         }
         let before = self.diags.len();
         let r = self.error_here(format!("expected {what}, found {found}"));
@@ -859,6 +875,7 @@ impl<'a> Parser<'a> {
             type_params: Vec::new(),
             params: None,
             ret: None,
+            raises: None,
             relation: None,
             value: None,
             init: None,
@@ -996,6 +1013,9 @@ impl<'a> Parser<'a> {
         let rparen = self.bump();
         if self.eat(&T::Arrow) {
             decl.ret = Some(self.type_expr()?);
+            if self.at(&T::Raises) {
+                decl.raises = Some(self.raises_clause()?);
+            }
         } else if self.hooks == HookCtx::Posting {
             // The return type is the contract's.
         } else if !decl.header_error {
@@ -1654,6 +1674,20 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// `raises E1 | E2`: the keyword is the current token.
+    fn raises_clause(&mut self) -> PResult<Raises> {
+        let kw = self.bump();
+        let ty = self.type_expr()?;
+        let types = match ty.kind {
+            TypeExprKind::Union(parts) => parts,
+            _ => vec![ty],
+        };
+        Ok(Raises {
+            types,
+            span: self.since(kw.span.start),
+        })
+    }
+
     fn type_atom(&mut self) -> PResult<TypeExpr> {
         match self.peek().clone() {
             T::None => {
@@ -1822,6 +1856,13 @@ impl<'a> Parser<'a> {
                 self.line_end_or_skip(StmtKind::Pass)
             }
             T::Return => self.return_stmt(),
+            T::Raise => self.raise_stmt(),
+            T::Try => self.try_stmt(),
+            T::Except => {
+                let _ = self.stray_except();
+                self.skip_stmt();
+                StmtKind::Error
+            }
             T::If => self.if_stmt(),
             T::Name(w) if w == "match" && self.at_match_stmt() => self.match_stmt(),
             T::Name(w)
@@ -1922,6 +1963,148 @@ impl<'a> Parser<'a> {
         }
     }
 
+    fn raise_stmt(&mut self) -> StmtKind {
+        self.bump();
+        if self.at_line_end() {
+            self.eat(&T::Newline);
+            return StmtKind::Raise(None);
+        }
+        let at = self.span().start;
+        match self.expr() {
+            Ok(e) => {
+                if self.at(&T::Reserved("from")) {
+                    let span = self.span();
+                    self.error_at(span, "`raise ... from` isn't supported");
+                    if let Some(d) = self.diags.pop() {
+                        self.diags
+                            .push(d.with_note("put the cause in a field of the error"));
+                    }
+                    self.skip_stmt();
+                    return StmtKind::Raise(Some(e));
+                }
+                self.line_end_or_skip(StmtKind::Raise(Some(e)))
+            }
+            Err(Recover) => {
+                self.skip_stmt();
+                StmtKind::Raise(Some(self.error_expr(at)))
+            }
+        }
+    }
+
+    /// `try:` block, then one or more `except` arms.
+    fn try_stmt(&mut self) -> StmtKind {
+        let try_tok = self.bump();
+        if self.colon_or_missing("after `try`").is_err() {
+            self.skip_stmt();
+            return StmtKind::Error;
+        }
+        let body = self.block("after `try`");
+        let mut arms = Vec::new();
+        while self.at(&T::Except) {
+            arms.push(self.except_arm());
+        }
+        if arms.is_empty() {
+            // A missing body has been reported; one mistake, one report.
+            let body_missing = matches!(body.stmts.as_slice(), [s] if s.kind == StmtKind::Error);
+            if !body_missing {
+                self.error_at(try_tok.span, "`try` needs at least one `except` clause");
+            }
+            return StmtKind::Error;
+        }
+        if self.at(&T::Else) {
+            let span = self.span();
+            self.error_at(span, "`try` has no `else` in Ouro");
+            if let Some(d) = self.diags.pop() {
+                self.diags
+                    .push(d.with_note("put that code at the end of the `try` block"));
+            }
+            self.skip_stmt();
+        }
+        StmtKind::Try {
+            body,
+            arms,
+            try_span: try_tok.span,
+        }
+    }
+
+    /// `except [pattern [if guard]]:` and its body (a block, or one
+    /// statement on the same line).
+    fn except_arm(&mut self) -> ExceptArm {
+        let start = self.bump().span.start;
+        let failed = |p: &mut Self, pattern: Option<Pattern>| {
+            let at = p.prev_end;
+            p.skip_stmt();
+            let span = p.sp(at, at);
+            ExceptArm {
+                pattern,
+                guard: None,
+                body: Block {
+                    stmts: vec![Stmt {
+                        kind: StmtKind::Error,
+                        span,
+                    }],
+                    span,
+                },
+                span: p.since(start),
+            }
+        };
+        let mut pattern = None;
+        if !self.at(&T::Colon) && !self.at(&T::If) {
+            match self.nested(|p| p.pattern()) {
+                Ok(p) => pattern = Some(p),
+                Err(Recover) => {
+                    let at = self.prev_end;
+                    if !self.skip_to_colon_on_line() {
+                        return failed(
+                            self,
+                            Some(Pattern {
+                                kind: PatternKind::Error,
+                                span: Span::point(self.file, at),
+                            }),
+                        );
+                    }
+                    pattern = Some(Pattern {
+                        kind: PatternKind::Error,
+                        span: self.sp(at, self.span().start),
+                    });
+                }
+            }
+        }
+        let mut guard = None;
+        if self.eat(&T::If) {
+            let at = self.span().start;
+            guard = Some(match self.expr() {
+                Ok(e) => e,
+                Err(Recover) => {
+                    if self.skip_to_colon_on_line() {
+                        self.error_expr(at)
+                    } else {
+                        return failed(self, pattern);
+                    }
+                }
+            });
+        }
+        if self.colon_or_missing("after the `except` pattern").is_err() {
+            return failed(self, pattern);
+        }
+        let body = if self.at(&T::Newline) {
+            self.block("after `except`")
+        } else {
+            let stmt = self.stmt(false);
+            let span = stmt.span;
+            Block {
+                stmts: vec![stmt],
+                span,
+            }
+        };
+        ExceptArm {
+            pattern,
+            guard,
+            body,
+            span: self.since(start),
+        }
+    }
+
     fn simple_stmt(&mut self) -> StmtKind {
         let lhs = match self.expr() {
             Ok(e) => e,
@@ -1975,7 +2158,7 @@ impl<'a> Parser<'a> {
                 let at = self.span().start;
                 match self.expr() {
                     Ok(value) => {
-                        let except = if matches!(self.peek(), T::Reserved("except")) {
+                        let except = if self.at(&T::Except) {
                             match self.except_clause() {
                                 Some(e) => Some(e),
                                 None => {
@@ -4091,6 +4274,32 @@ def f(x: int) -> int:
         assert_eq!(
             messages("def f() -> int:\n    x = g() except\n    return x\n"),
             ["expected `:` after `except`, found the end of the line"]
+        );
+    }
+
+    #[test]
+    fn raises_raise_and_try() {
+        let src = "def f(x: int) -> int | None raises A | B:\n    try:\n        raise A(1)\n    except A(v) if v > 0: return 1\n    except:\n        raise\n    return None\n";
+        let m = parse_ok(src);
+        let d = &m.decls[0];
+        let r = d.raises.as_ref().expect("a raises clause");
+        assert_eq!(r.types.len(), 2);
+        assert!(matches!(
+            d.ret.as_ref().unwrap().kind,
+            TypeExprKind::Union(_)
+        ));
+        let stmts = &d.body.as_ref().unwrap().stmts;
+        let StmtKind::Try { body, arms, .. } = &stmts[0].kind else {
+            panic!("not a try");
+        };
+        assert!(matches!(body.stmts[0].kind, StmtKind::Raise(Some(_))));
+        assert_eq!(arms.len(), 2);
+        assert!(arms[0].guard.is_some() && arms[0].pattern.is_some());
+        assert!(arms[1].pattern.is_none());
+        assert!(matches!(arms[1].body.stmts[0].kind, StmtKind::Raise(None)));
+        assert_eq!(
+            messages("def f() -> int:\n    try:\n        pass\n    return 1\n"),
+            ["`try` needs at least one `except` clause"]
         );
     }
 }

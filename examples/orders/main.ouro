@@ -49,26 +49,46 @@ def new_order(id: int, lines: list[Line], coupon: str | None) -> Order:
 
 
 # Run one transition; on failure say why and keep the old order.
-def step(order: Order, label: str, result: Result[Order, TransitionError]) -> Order:
-    next = result except err:
-        print(f"  {label}: refused, {describe_error(err)}")
-        return order
+def refused(order: Order, label: str, err: TransitionError) -> Order:
+    print(f"  {label}: refused, {describe_error(err)}")
+    return order
+
+
+def advanced(label: str, next: Order) -> Order:
     print(f"  {label}: now {state_name(next.state)}")
     return next
+
+
+def submit_step(order: Order) -> Order:
+    next = submit(order) except err:
+        return refused(order, "submit", err)
+    return advanced("submit", next)
+
+
+def ship_step(order: Order, on: Date) -> Order:
+    next = ship(order, on) except err:
+        return refused(order, "ship", err)
+    return advanced("ship", next)
+
+
+def cancel_step(order: Order, reason: str) -> Order:
+    next = cancel(order, reason) except err:
+        return refused(order, "cancel", err)
+    return advanced("cancel", next)
 
 
 def run_order(catalog: PricingCatalog, order: Order, ship_on: Date) -> None:
     print(
         f"order {order.id.value}: {item_count(order)} items, {state_name(order.state)}",
     )
-    placed = step(order, "submit", submit(order))
+    placed = submit_step(order)
     match placed.state:
         case Submitted:
             show_quote(price(catalog, placed, subtotal_cents(placed)))
         case _:
             print("  not priced until submitted")
-    shipped = step(placed, "ship", ship(placed, ship_on))
-    _ = step(shipped, "cancel", cancel(shipped, "changed my mind"))
+    shipped = ship_step(placed, ship_on)
+    _ = cancel_step(shipped, "changed my mind")
 
 
 def main() -> None:
@@ -79,11 +99,11 @@ def main() -> None:
 
     # The app builds its catalog explicitly. A duplicate id is a typed error
     # where the catalog is built; importing the rules registered nothing.
-    match build_catalog([BulkDiscount, Coupon, BulkDiscount]):
-        case Ok(_):
-            print("catalog built")
-        case Err(dup):
-            print(f"rejected catalog: duplicate rule id {dup.id}")
+    try:
+        _ = build_catalog([BulkDiscount, Coupon, BulkDiscount])
+        print("catalog built")
+    except dup:
+        print(f"rejected catalog: duplicate rule id {dup.id}")
 
     catalog = build_catalog([BulkDiscount, Coupon, ShippingFee]) except err:
         print(f"unexpected duplicate: {err.id}")
@@ -124,6 +144,6 @@ def main() -> None:
     print()
     print("order 1005: cancelled while still a draft")
     draft = new_order(1005, [Line(sku=mug, quantity=1, unit_cents=1200)], None)
-    cancelled = step(draft, "cancel", cancel(draft, "out of stock"))
-    _ = step(cancelled, "ship", ship(cancelled, day))
-    _ = step(cancelled, "cancel", cancel(cancelled, "again"))
+    cancelled = cancel_step(draft, "out of stock")
+    _ = ship_step(cancelled, day)
+    _ = cancel_step(cancelled, "again")

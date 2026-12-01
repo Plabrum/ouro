@@ -36,7 +36,7 @@ ouro run examples/orders/main.ouro
 
   and `a == b` on an `OrderId` and a `Sku` is "can't compare `OrderId` with
   `Sku`".
-- **Records and `replace`**; transitions return `Result[Order, TransitionError]`
+- **Records and `replace`**; transitions are `-> Order raises TransitionError`
   (you can't ship a cancelled order, cancel a shipped one, or submit an
   empty one), handled with `except`.
 - **A second contract**, unrelated to postings: `PricingRule` with a required

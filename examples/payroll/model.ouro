@@ -52,15 +52,13 @@ def working_days_from(p: Period, first: int) -> int:
     return len([d for d in range(first, p.days + 1) if is_workday(p, d)])
 
 
-def load(row: Row) -> Result[Employee, Skipped]:
+def load(row: Row) -> Employee raises Skipped:
     start = Date.of(row.year, row.month, row.day) except:
-        return Err(
-            Skipped(
-                name=row.name,
-                reason=SkipReason.BadDate(row.year, row.month, row.day),
-            ),
+        raise Skipped(
+            name=row.name,
+            reason=SkipReason.BadDate(row.year, row.month, row.day),
         )
-    return Ok(Employee(name=row.name, start=start, pay=row.pay))
+    return Employee(name=row.name, start=start, pay=row.pay)
 
 
 # Gross pay for a full month. Salaried: annual / 12, rounded half up.
@@ -85,11 +83,11 @@ def gross_for(
     e: Employee,
     period_start: Date,
     period_end: Date,
-) -> Result[Cents, Skipped]:
+) -> Cents raises Skipped:
     if e.start > period_end:
-        return Err(Skipped(name=e.name, reason=SkipReason.NotStarted(e.start)))
+        raise Skipped(name=e.name, reason=SkipReason.NotStarted(e.start))
     full = monthly_gross(e.pay)
     if e.start <= period_start:
-        return Ok(full)
+        return full
     worked = working_days_from(p, e.start.day)
-    return Ok(Cents(round_div(full.value * worked, working_days_from(p, 1))))
+    return Cents(round_div(full.value * worked, working_days_from(p, 1)))

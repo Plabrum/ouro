@@ -116,6 +116,8 @@ pub struct Decl {
     /// `None` for heads that take no parameter list.
     pub params: Option<Vec<Param>>,
     pub ret: Option<TypeExpr>,
+    /// `raises E1 | E2` after the return type.
+    pub raises: Option<Raises>,
     /// `implements Eq` on a record.
     pub relation: Option<Relation>,
     /// The `Type` of `newtype N = Type` and `type A = Type`.
@@ -137,6 +139,14 @@ pub struct Decl {
     /// Whether a syntax error was reported in the header. Signature parts
     /// that could not be parsed are `TypeExprKind::Error` or missing.
     pub header_error: bool,
+    pub span: Span,
+}
+
+/// `raises E1 | E2`: the error types a function can raise.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Raises {
+    pub types: Vec<TypeExpr>,
+    /// From the `raises` keyword to the last type.
     pub span: Span,
 }
 
@@ -260,7 +270,7 @@ impl Stmt {
     pub fn ends_with_name(&self) -> bool {
         let e = match &self.kind {
             StmtKind::Let { value, .. } => value,
-            StmtKind::Return(Some(e)) | StmtKind::Expr(e) => e,
+            StmtKind::Return(Some(e)) | StmtKind::Expr(e) | StmtKind::Raise(Some(e)) => e,
             _ => return false,
         };
         matches!(e.kind, ExprKind::Name(_))
@@ -272,7 +282,7 @@ impl Stmt {
     pub fn forget_expression(&mut self) {
         let e = match &mut self.kind {
             StmtKind::Let { value, .. } => value,
-            StmtKind::Return(Some(e)) | StmtKind::Expr(e) => e,
+            StmtKind::Return(Some(e)) | StmtKind::Expr(e) | StmtKind::Raise(Some(e)) => e,
             StmtKind::Return(none) => {
                 *none = Some(Expr {
                     kind: ExprKind::Error,
@@ -319,6 +329,14 @@ pub enum StmtKind {
     },
     Pass,
     Expr(Expr),
+    /// `raise error`; a bare `raise` re-raises the error being handled.
+    Raise(Option<Expr>),
+    /// `try:` block with its `except` arms.
+    Try {
+        body: Block,
+        arms: Vec<ExceptArm>,
+        try_span: Span,
+    },
     /// `match subject:` with its `case` arms.
     Match {
         scrutinee: Expr,
@@ -337,6 +355,17 @@ pub struct Except {
     pub binding: Option<Ident>,
     pub block: Block,
     /// From the `except` keyword to the end of the block.
+    pub span: Span,
+}
+
+/// `except [pattern [if guard]]:` + block, in a `try` statement.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExceptArm {
+    /// `None` for a bare `except:`, which means `except _:`.
+    pub pattern: Option<Pattern>,
+    pub guard: Option<Expr>,
+    pub body: Block,
+    /// From the `except` keyword to the end of the body.
     pub span: Span,
 }
 

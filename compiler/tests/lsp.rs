@@ -681,12 +681,17 @@ def area(s: Shape) -> int:
         case Empty:
             return identity(0)
 
-def parse(n: int) -> Result[int, str]:
-    return Ok(n)
+record ParseError:
+    message: str
+
+def parse(n: int) -> int raises ParseError:
+    if n < 0:
+        raise ParseError(message=\"negative\")
+    return n
 ";
 
 /// Hover and go-to-definition over enum cases, patterns, generics and the
-/// prelude's `Result`, through the real server.
+/// signatures that `raise`, through the real server.
 #[test]
 fn enums_and_generics_hover_and_definition() {
     let mut c = Client::start();
@@ -709,10 +714,10 @@ fn enums_and_generics_hover_and_definition() {
         hover_text(&mut c, uri, 4, 6),
         block("def identity[T](x: T) -> T")
     );
-    // `Ok` shows its payload.
+    // A signature shows what the function can raise.
     assert_eq!(
-        hover_text(&mut c, uri, 15, 11),
-        block("Result.Ok(value: int)")
+        hover_text(&mut c, uri, 17, 4),
+        block("def parse(n: int) -> int raises ParseError")
     );
     let def = |c: &mut Client, line, character| {
         c.request("textDocument/definition", at(uri, line, character))["result"].clone()
@@ -734,8 +739,11 @@ fn enums_and_generics_hover_and_definition() {
         def(&mut c, 12, 21),
         json!({ "uri": uri, "range": range(4, 4, 12) })
     );
-    // `Ok` lives in the prelude, which has no file to open.
-    assert_eq!(def(&mut c, 15, 11), Value::Null);
+    // An error type in `raises` goes to its declaration.
+    assert_eq!(
+        def(&mut c, 17, 34),
+        json!({ "uri": uri, "range": range(14, 7, 17) })
+    );
 }
 
 /// Hover and go-to-definition keep working while an unrelated function
@@ -1329,7 +1337,7 @@ fn parse_definition_and_hover_across_modules() {
     assert_def(d, "syntax.ouro", &syntax, "def show", 4);
     assert_eq!(
         hover_at(&mut c, &uri, &main, "evaluate(expr", 0),
-        "```ouro\ndef evaluate(expr: Expr, env: Env) -> Result[int, Failure]\n```"
+        "```ouro\ndef evaluate(expr: Expr, env: Env) -> int raises Failure\n```"
     );
     // Imported types: an annotation and a variant of an imported enum.
     let d = def_at(&mut c, &uri, &main, "Env,", 0);

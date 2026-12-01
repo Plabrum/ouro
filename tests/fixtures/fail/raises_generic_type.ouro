@@ -1,0 +1,8 @@
+record Problem[T]:
+    value: T
+
+def f() -> int raises Problem[int]:
+    return 1
+
+def main() -> None:
+    print("ok")

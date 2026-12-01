@@ -67,33 +67,36 @@ def payslip(
     start: Date,
     end: Date,
     entry: Row,
-) -> Result[Payslip, Skipped]:
-    emp = load(entry) except err:
-        return Err(err)
-    gross = gross_for(p, emp, start, end) except err:
-        return Err(err)
+) -> Payslip raises Skipped:
+    emp = load(entry)
+    gross = gross_for(p, emp, start, end)
     ds = deduct(catalog, gross)
-    return Ok(
-        Payslip(
-            name=emp.name,
-            pay=emp.pay,
-            gross=gross,
-            deductions=ds,
-            net=sub(gross, total_deductions(ds)),
-        ),
+    return Payslip(
+        name=emp.name,
+        pay=emp.pay,
+        gross=gross,
+        deductions=ds,
+        net=sub(gross, total_deductions(ds)),
     )
 
 
-def partition(results: list[Result[Payslip, Skipped]], acc: Run) -> Run:
-    match results:
+def process(
+    catalog: DeductionCatalog,
+    p: Period,
+    start: Date,
+    end: Date,
+    roster: list[Row],
+    acc: Run,
+) -> Run:
+    match roster:
         case []:
             return acc
         case [first, *rest]:
-            match first:
-                case Ok(slip):
-                    return partition(rest, replace(acc, slips=acc.slips + [slip]))
-                case Err(skip):
-                    return partition(rest, replace(acc, skipped=acc.skipped + [skip]))
+            slip = payslip(catalog, p, start, end, first) except skip:
+                skipped = replace(acc, skipped=acc.skipped + [skip])
+                return process(catalog, p, start, end, rest, skipped)
+            added = replace(acc, slips=acc.slips + [slip])
+            return process(catalog, p, start, end, rest, added)
 
 
 def line(label: str, c: Cents) -> str:
@@ -121,11 +124,11 @@ def show_totals(catalog: DeductionCatalog, slips: list[Payslip]) -> str:
 
 
 def main() -> None:
-    match build_catalog([Pension, IncomeTax, Pension]):
-        case Ok(_):
-            print("catalog built")
-        case Err(dup):
-            print(f"rejected catalog: duplicate rule id {dup.id}")
+    try:
+        _ = build_catalog([Pension, IncomeTax, Pension])
+        print("catalog built")
+    except dup:
+        print(f"rejected catalog: duplicate rule id {dup.id}")
 
     catalog = build_catalog([Pension, IncomeTax, Health]) except err:
         print(f"unexpected duplicate: {err.id}")
@@ -138,10 +141,7 @@ def main() -> None:
         return
     period = Period(year=2026, month=3, days=31)
 
-    run = partition(
-        [payslip(catalog, period, first, last, r) for r in ROSTER],
-        Run(slips=[], skipped=[]),
-    )
+    run = process(catalog, period, first, last, ROSTER, Run(slips=[], skipped=[]))
     print(f"Payroll for 2026-03, deductions: {join(rule_ids(catalog), ', ')}")
     print()
     print(join([show_slip(s) for s in run.slips], "\n\n"))

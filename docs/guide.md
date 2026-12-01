@@ -3,7 +3,8 @@
 Ouro is a statically typed, functional language with Python's syntax. If you
 write Python, most of what you see here will look familiar. The differences
 come from one idea: **the compiler should catch what Python would only catch
-at runtime.** There are no `None` surprises, no exceptions, and no mutation, so
+at runtime.** There are no `None` surprises, no surprise exceptions (every error a function can
+raise is in its signature), and no mutation, so
 the compiler can check nearly everything before the program runs.
 
 This guide has five parts:
@@ -199,7 +200,9 @@ def main() -> None:
 0
 ```
 
-A one-line block works too: `x = xs[1] except: return 0`.
+A one-line block works too: `x = xs[1] except: return 0`. On a call that can
+raise, `except` handles its errors instead (see
+[Errors](#errors-raises-raise-tryexcept)).
 
 `except` only exists as the tail of a binding (`x = expr except: ...`). It is
 not an operator, so `return xs[i] except: 0` and `print(f(x) except: 0)` are
@@ -573,36 +576,40 @@ done
 
 Add `implements Eq` to an enum to compare values with `==`.
 
-### `Result`: failures as values
+### Errors: `raises`, `raise`, `try`/`except`
 
-A function that can fail returns `Result[T, E]`, which is `Ok(value)` or
-`Err(error)`. `Ok` and `Err` are in scope everywhere. You consume a `Result`
-with `match` or with `except`, which also binds the error:
+Ouro has Python's `raise`, `try` and `except`, with one difference: errors
+are typed, and a function lists the ones it can raise. An error is a value of
+a `record` or `enum` you declare (not a string, and not a generic type). A
+function without `raises` can't fail.
 
 ```ouro
-def parse_age(text: str) -> Result[int, str]:
+enum AgeError:
+    NotANumber(text: str)
+    Negative
+
+def parse_age(text: str) -> int raises AgeError:
     n = parse_int(text) except:
-        return Err(f"not a number: {text}")
+        raise AgeError.NotANumber(text)
     if n < 0:
-        return Err("negative age")
-    return Ok(n)
+        raise AgeError.Negative
+    return n
 
-def years_to(target: int, text: str) -> Result[int, str]:
-    age = parse_age(text) except e:
-        return Err(e)
-    return Ok(target - age)
+def years_to(target: int, text: str) -> int raises AgeError:
+    return target - parse_age(text)
 
-def report(r: Result[int, str]) -> str:
-    match r:
-        case Ok(n):
-            return f"{n} years to go"
-        case Err(msg):
-            return f"error: {msg}"
+def report(target: int, text: str) -> str:
+    try:
+        return f"{years_to(target, text)} years to go"
+    except NotANumber(text=t):
+        return f"error: not a number: {t}"
+    except Negative:
+        return "error: negative age"
 
 def main() -> None:
-    print(report(years_to(65, "40")))
-    print(report(years_to(65, "forty")))
-    print(report(years_to(65, "-3")))
+    print(report(65, "40"))
+    print(report(65, "forty"))
+    print(report(65, "-3"))
 ```
 
 ```output
@@ -611,9 +618,74 @@ error: not a number: forty
 error: negative age
 ```
 
-A call whose result isn't `None` can't be used as a bare statement, so a
-`Result` is never dropped by accident. To discard one on purpose, write
-`_ = f()`.
+The rules, in the order you meet them:
+
+- `raises` follows the return type: `-> int raises ParseError | RangeError`
+  lists a set of error types. It must be exact: listing a type the body can't
+  raise is an error.
+- A call to a function that can raise is written like any other call. There is
+  no marker, and no `?`: its errors pass up on their own. The compiler checks
+  that every error that can leave a function is in its `raises`, and reports
+  the call that breaks the rule.
+- `try:` is followed by one or more `except` clauses, and there is no `else`
+  and no `finally`. An `except` can name a type (`except ParseError:`), a case
+  (`except NotANumber(text=t):`), a case with a guard, or several with `|`;
+  `except e:` names the error when only one type can reach it, and bare
+  `except:` catches everything. A type that your clauses don't fully handle
+  passes up and must be in the function's `raises`.
+- A bare `raise` inside an `except` block raises the same error again.
+- `main` can't raise: handle every error there.
+
+`except` also ends a one-line binding. On a call that can raise, it handles
+**every** error of the expression, which is the way to turn one error into
+another:
+
+```ouro
+record ReadError:
+    key: str
+
+record ConfigError:
+    message: str
+
+def load(key: str) -> int | None raises ReadError:
+    if key == "":
+        raise ReadError(key=key)
+    if key == "missing":
+        return None
+    return len(key)
+
+def need(key: str) -> int raises ConfigError:
+    n = load(key) except e:
+        raise ConfigError(message=f"could not read '{e.key}'")
+    value = n except:
+        raise ConfigError(message=f"{key} is missing")
+    return value
+
+def main() -> None:
+    try:
+        print(need("abc"))
+        print(need("missing"))
+    except ConfigError(message=m):
+        print(m)
+    try:
+        print(need(""))
+    except ConfigError(message=m):
+        print(m)
+```
+
+```output
+3
+missing is missing
+could not read ''
+```
+
+Errors take precedence: `load` returns `int | None` and can also raise, so the
+first `except` handles the error and the value stays optional. A second
+`except:` unwraps the `None`. The block of a one-line `except` must leave the
+function, with a `return` or a `raise`.
+
+A call that can raise, and returns something other than `None`, can't be a
+bare statement: write `_ = f()` to discard the value.
 
 ### Generics
 
@@ -804,7 +876,7 @@ hello bo
 Anything that must hold for every implementation (checking for duplicate
 ids, say) is an ordinary function outside the contract, so no implementation
 can override it. `examples/payroll` builds a catalog of deduction rules
-this way, with a `build_catalog` that returns `Result[Catalog, DuplicateRuleId]`.
+this way, with a `build_catalog` that raises `DuplicateRuleId`.
 `examples/ledger` uses the compiler's `posting` form, a contract with
 generated descriptors, for a double-entry ledger.
 
@@ -817,7 +889,7 @@ generated descriptors, for a double-entry ledger.
 | `d = {}`, `{1, 2}` | **no dict and no set** | a list of records or tuples; `x in xs` for membership |
 | `for x in xs:` | **no `for` statement, no `while`** | a list comprehension to build a list, or a tail-recursive function with `match xs: case [first, *rest]:` |
 | `x += 1`, `x = x + 1` | **no mutation**, no reassignment, no shadowing | pass the new value forward: `return go(n - 1, acc + 1)`; `replace(rec, f=v)` for records |
-| `raise`, `try`/`except` | **no exceptions** | return `Result[T, E]` or `T \| None`, consume it with `match` or `except` |
+| `raise`, `try`/`except` | **typed errors**: a function lists what it can raise; no `finally`, no `else`, no catching what isn't declared | `def f() -> T raises E:`, `raise E(...)`, `try:`/`except E:`; or `T \| None` |
 | `key=len`, `map(f, xs)`, `lambda` | **functions aren't values yet** | a comprehension, or a recursive function |
 | `7 / 2` on ints | `/` is float-only, `//` is int-only | `7 // 2`, or `float(a) / float(b)` |
 | `2**63` is a big number | `int` is 64-bit and **overflow traps** | `checked_add` and friends return `int \| None`; see [runtime failures](#5-runtime-failures) |
@@ -844,8 +916,8 @@ where an expression starts says Ouro has no dict or set literals.
 ## 4. Built-in reference
 
 These names are in scope in every file. They can't be shadowed. Anything
-not listed here isn't a built-in: `Ok`, `Err` and `Result` come from the
-prelude and are described in [Result](#result-failures-as-values).
+not listed here isn't a built-in. (`Result`, `Ok` and `Err` don't exist: see
+[Errors](#errors-raises-raise-tryexcept).)
 
 All text functions treat a `str` as a sequence of Unicode code points, as in
 Python.

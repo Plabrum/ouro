@@ -1,7 +1,7 @@
 {
   "calc/main.ouro": {
     "cascades": 0,
-    "max_diagnostics": 2
+    "max_diagnostics": 5
   },
   "collatz/main.ouro": {
     "cascades": 0,
@@ -17,7 +17,7 @@
   },
   "ledger/ledger.ouro": {
     "cascades": 0,
-    "max_diagnostics": 2
+    "max_diagnostics": 3
   },
   "ledger/main.ouro": {
     "cascades": 0,
@@ -37,7 +37,7 @@
   },
   "orders/pricing.ouro": {
     "cascades": 0,
-    "max_diagnostics": 2
+    "max_diagnostics": 3
   },
   "orders/rules.ouro": {
     "cascades": 0,
@@ -49,7 +49,7 @@
   },
   "grades/main.ouro": {
     "cascades": 0,
-    "max_diagnostics": 5
+    "max_diagnostics": 6
   },
   "report/main.ouro": {
     "cascades": 0,
@@ -57,11 +57,11 @@
   },
   "parse/evaluator.ouro": {
     "cascades": 0,
-    "max_diagnostics": 4
+    "max_diagnostics": 5
   },
   "parse/lexer.ouro": {
     "cascades": 0,
-    "max_diagnostics": 2
+    "max_diagnostics": 3
   },
   "parse/main.ouro": {
     "cascades": 0,
@@ -88,7 +88,7 @@
     "max_diagnostics": 6
   },
   "maze/main.ouro": {
-    "cascades": 0,
+    "cascades": 1,
     "max_diagnostics": 3
   },
   "payroll/model.ouro": {

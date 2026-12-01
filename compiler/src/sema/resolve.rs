@@ -673,27 +673,7 @@ impl<'a> Resolver<'a> {
         if let Some(b) = Builtin::from_name(name) {
             return Some(Res::Builtin(b));
         }
-        self.prelude_ctor(name)
-    }
-
-    /// `Ok` and `Err`: the cases of the prelude's `Result`, in scope
-    /// everywhere without qualification.
-    fn prelude_ctor(&self, name: &str) -> Option<Res> {
-        if name != "Ok" && name != "Err" {
-            return None;
-        }
-        let Item::Type(id) = *self
-            .res
-            .scopes
-            .get(self.res.prelude()?)?
-            .own
-            .get("Result")?
-        else {
-            return None;
-        };
-        let decl = self.res.type_decl(self.module, id);
-        let i = decl.variants.iter().position(|v| v.name.name == name)?;
-        Some(Res::Ctor(id, i))
+        None
     }
 
     /// Bind `ident` in the innermost scope, reporting it if the name is
@@ -850,9 +830,29 @@ impl<'a> Resolver<'a> {
                     self.bind(ident, LocalKind::Let);
                 }
             }
-            StmtKind::Return(value) => {
+            StmtKind::Return(value) | StmtKind::Raise(value) => {
                 if let Some(e) = value {
                     self.expr(e);
+                }
+            }
+            StmtKind::Try { body, arms, .. } => {
+                self.block(body);
+                for arm in arms {
+                    self.scopes.push(Vec::new());
+                    if let Some(p) = &arm.pattern {
+                        self.bind_pattern(p, None);
+                    }
+                    let damaged = matches!(
+                        arm.pattern.as_ref().map(|p| &p.kind),
+                        Some(PatternKind::Error)
+                    );
+                    self.damaged += u32::from(damaged);
+                    if let Some(g) = &arm.guard {
+                        self.expr(g);
+                    }
+                    self.block(&arm.body);
+                    self.damaged -= u32::from(damaged);
+                    self.end_scope();
                 }
             }
             StmtKind::If {
@@ -1137,6 +1137,11 @@ impl<'a> Resolver<'a> {
             return;
         }
         let mut d = Diagnostic::error(span, format!("unknown name `{name}`"));
+        let removed = match name {
+            "Ok" => Some("return the value itself: `return x`"),
+            "Err" => Some("raise the error: `raise e`"),
+            _ => None,
+        };
         let variants: Vec<&str> = self
             .module
             .decls
@@ -1149,6 +1154,8 @@ impl<'a> Resolver<'a> {
             d = d.with_note(format!(
                 "`{name}` is a case of the enum `{enum_name}`; write `{enum_name}.{name}`"
             ));
+        } else if let (Some(note), true) = (removed, variants.is_empty()) {
+            d = Diagnostic::error(span, format!("`{name}` doesn't exist in Ouro")).with_note(note);
         } else if let Some(&(_, bound, kind)) = self.expired.iter().rev().find(|(n, ..)| n == name)
         {
             d = if kind == LocalKind::Comp {

@@ -1,11 +1,11 @@
-def f(a: int) -> Result[int, str]:
+def f(a: int) -> int raises Wrapped:
     first = divide(a, 1) except err:
-        return Err(describe(err))
+        raise Wrapped(describe(err))
     second: int = divide(first, 2) except _:
         # ignore it
-        return Err("two")
+        raise Wrapped("two")
     third = lookup(a) except: return None
     fourth = lookup(a) except: return None  # trailing
     fifth = lookup(a) except:
         return None
-    return Ok(first + second)
+    return first + second

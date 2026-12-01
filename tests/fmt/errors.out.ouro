@@ -1,0 +1,52 @@
+record ParseError:
+    message: str
+
+
+enum LedgerError:
+    Missing(id: int)
+    Duplicate(id: int)
+    Locked
+
+
+def parse(s: str) -> int raises ParseError:
+    raise ParseError(message=s)
+
+
+def find(id: int) -> int | None raises LedgerError | ParseError:
+    raise LedgerError.Missing(id)
+
+
+def a_very_long_function_name(
+    first_argument: int,
+    second_argument: str,
+    third_argument: list[int],
+) -> list[int] raises ParseError | LedgerError:
+    return third_argument
+
+
+contract Source:
+    def entries(n: int) -> list[int] raises ParseError
+
+
+def run(s: str) -> int raises ParseError:
+    try:
+        n = parse(s)
+        return n
+    except ParseError(message="x"): return 0
+    except Missing(id=i) | Duplicate(id=i) if i > 3:
+        return i
+    except LedgerError as e:
+        raise
+    except Locked:
+        raise ParseError(message="locked")
+    except:
+        # nothing to do
+        return 1
+    return 2
+
+
+def main() -> None:
+    try:
+        x = parse("1")
+    except _:
+        pass

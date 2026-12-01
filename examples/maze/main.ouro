@@ -90,35 +90,39 @@ def find(cells: list[list[str]], width: int, ch: str) -> list[Pos]:
     ]
 
 
-def exactly_one(found: list[Pos], name: str) -> Result[Pos, str]:
+record MazeError:
+    message: str
+
+
+def exactly_one(found: list[Pos], name: str) -> Pos raises MazeError:
     match found:
         case [p]:
-            return Ok(p)
+            return p
         case []:
-            return Err(f"no {name} in the maze")
+            raise MazeError(message=f"no {name} in the maze")
         case _:
-            return Err(f"{len(found)} {name} cells (need exactly one)")
+            raise MazeError(message=f"{len(found)} {name} cells (need exactly one)")
 
 
-def parse(rows: list[str]) -> Result[Maze, str]:
+def parse(rows: list[str]) -> Maze raises MazeError:
     if len(rows) == 0:
-        return Err("the maze is empty")
+        raise MazeError(message="the maze is empty")
     width = len(line(rows, 0))
     ragged = [r + 1 for r in range(len(rows)) if len(line(rows, r)) != width]
     match ragged:
         case [r, *_]:
-            return Err(f"row {r} is {len(line(rows, r - 1))} wide, expected {width}")
+            raise MazeError(
+                message=f"row {r} is {len(line(rows, r - 1))} wide, expected {width}",
+            )
         case _:
             pass
     cells = [chars(text) for text in rows]
     stray = [ch for row in cells for ch in row if ch not in ["#", ".", "S", "E"]]
     if len(stray) > 0:
-        return Err(f"unexpected character '{stray[0]}'")
-    start = exactly_one(find(cells, width, "S"), "start (S)") except e:
-        return Err(e)
-    end = exactly_one(find(cells, width, "E"), "end (E)") except e:
-        return Err(e)
-    return Ok(Maze(cells=cells, start=start, end=end))
+        raise MazeError(message=f"unexpected character '{stray[0]}'")
+    start = exactly_one(find(cells, width, "S"), "start (S)")
+    end = exactly_one(find(cells, width, "E"), "end (E)")
+    return Maze(cells=cells, start=start, end=end)
 
 
 # The open cells next to p.
@@ -241,11 +245,10 @@ def report(maze: Maze) -> None:
 
 def solve(name: str, rows: list[str]) -> None:
     print(f"== {name} ({len(line(rows, 0))}x{len(rows)})")
-    match parse(rows):
-        case Ok(maze):
-            report(maze)
-        case Err(msg):
-            print(f"error: {msg}")
+    try:
+        report(parse(rows))
+    except MazeError(message=msg):
+        print(f"error: {msg}")
 
 
 def main() -> None:

@@ -57,7 +57,7 @@ Everything is integer cents. **Every division rounds half up**
   three stateless implementations, and an app-owned catalog. A duplicate id
   is a typed `DuplicateRuleId` error (the first thing `main` prints).
 - Enums with payloads (`Pay`, `SkipReason`), nested `match`, records and
-  `replace`, `Result` with `except`, `Date` (`Date.of`, comparison, `.day`),
+  `replace`, `raises` with `except`, `Date` (`Date.of`, comparison, `.day`),
   top-level constants (`ROSTER`, `BRACKETS`), recursion with list patterns,
   comprehensions, `join`, f-string format specs (`{x:<12}`, `{n:,}`).
 - Bad data as a typed result: `Date.of(2026, 2, 30)` is `None`, and the
@@ -74,8 +74,8 @@ Everything is integer cents. **Every division rounds half up**
   so `is_workday` checks it; `Period` still carries `days` by hand (no
   days-in-month).
 - **No `for`** (existing request 012): printing is comprehensions + `join`,
-  and splitting a list of `Result`s into slips and skips is a recursive
-  `partition`.
+  and splitting the roster into slips and skips is a recursive `process`
+  with a one-line `except`.
 - **Constructors need field names** even for a one-line roster, so `main`
   has a small `hire(...)` wrapper to keep the table readable.
 - Names can't be rebound: building a list in steps needs a new name each time

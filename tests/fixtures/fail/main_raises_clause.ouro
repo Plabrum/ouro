@@ -1,0 +1,5 @@
+record Oops:
+    message: str
+
+def main() -> None raises Oops:
+    raise Oops(message="x")

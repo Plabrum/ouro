@@ -10,6 +10,8 @@
   (match_statement)
   (case_clause)
   (except_clause)
+  (try_statement)
+  (except_arm)
   (property_definition)
   (if_statement)
   (elif_clause)

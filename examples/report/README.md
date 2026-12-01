@@ -24,7 +24,7 @@ ouro run examples/report/main.ouro
 - Matching a list's shape: `case [region, product, units_text, price_text]`
   checks the field count and names the fields in one step, and
   `case fields` catches every other length.
-- `Result[Sale, str]`, recursion over lists (`case [first, *rest]`), records.
+- `-> Sale raises SaleError`, recursion over lists (`case [first, *rest]`), records.
 - f-string format specs (`<10`, `>8,`, `>14`, `02`) for the table.
 
 ## What was awkward

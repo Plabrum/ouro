@@ -52,20 +52,16 @@ def read_word(cs: list[str], i: int, text: str) -> Run:
     return Run(text=text, stop=i)
 
 
-def tokenize(
-    cs: list[str],
-    i: int,
-    out: list[Spanned],
-) -> Result[list[Spanned], Failure]:
+def tokenize(cs: list[str], i: int, out: list[Spanned]) -> list[Spanned] raises Failure:
     c = at(cs, i)
     if c == "":
-        return Ok(out + [Spanned(token=Token.End, col=i + 1)])
+        return out + [Spanned(token=Token.End, col=i + 1)]
     if c == " ":
         return tokenize(cs, i + 1, out)
     if is_digit(c):
         run = read_number(cs, i, "")
         value = parse_int(run.text) except:
-            return Err(Failure(col=i + 1, message=f"overflow: {run.text} is too large"))
+            raise Failure(col=i + 1, message=f"overflow: {run.text} is too large")
         token = Spanned(token=Token.Number(value), col=i + 1)
         return tokenize(cs, run.stop, out + [token])
     if is_letter(c):
@@ -74,4 +70,4 @@ def tokenize(
         return tokenize(cs, run.stop, out + [token])
     if is_symbol(c):
         return tokenize(cs, i + 1, out + [Spanned(token=Token.Symbol(c), col=i + 1)])
-    return Err(Failure(col=i + 1, message=f"unexpected character '{c}'"))
+    raise Failure(col=i + 1, message=f"unexpected character '{c}'")

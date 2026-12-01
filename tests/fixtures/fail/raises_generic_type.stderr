@@ -1,0 +1,16 @@
+warning: function `f` is never called
+  --> tests/fixtures/fail/raises_generic_type.ouro:4:5
+   |
+ 4 | def f() -> int raises Problem[int]:
+   |     ^
+   |
+   = note: prefix it with `_` if this is intentional
+
+error: `Problem[int]` can't be raised
+  --> tests/fixtures/fail/raises_generic_type.ouro:4:23
+   |
+ 4 | def f() -> int raises Problem[int]:
+   |                       ^^^^^^^^^^^^
+   |
+   = note: error types can't take type parameters yet
+

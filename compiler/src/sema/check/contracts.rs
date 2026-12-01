@@ -220,6 +220,7 @@ impl Checker<'_> {
         let mut params: Vec<ParamSig> = Vec::new();
         let ret;
         let mut tparams = Vec::new();
+        let raises_out: (Vec<DefId>, Vec<Span>, Option<Span>, bool);
         if in_contract {
             tparams = self.typed.types[owner.0 as usize].params.clone();
             let mark = self.tparams.len();
@@ -239,6 +240,8 @@ impl Checker<'_> {
                 Some(t) => self.lower(t, quiet),
                 None => Type::Error,
             };
+            let (r, sp, whole) = self.hook_raises(decl, quiet);
+            raises_out = (r, sp, whole, false);
             self.tparams.truncate(mark);
         } else {
             let imp = self.typed.imp(owner).cloned().unwrap_or_default();
@@ -292,10 +295,15 @@ impl Checker<'_> {
                     None => Type::Error,
                 };
                 self.set_param_types(decl, &params);
+                let (raises, raises_spans, raises_span) = self.hook_raises(decl, quiet);
                 return ok.then_some(FuncSig {
                     params,
                     ret,
                     tparams,
+                    raises,
+                    raises_spans,
+                    raises_span,
+                    raises_inherited: false,
                 });
             };
             let hsig = self.typed.sigs[hook_func.0 as usize].clone()?;
@@ -367,12 +375,26 @@ impl Checker<'_> {
                 }
             }
             ret = want_ret;
+            raises_out = if decl.ret.is_none() {
+                (hsig.raises.clone(), Vec::new(), None, true)
+            } else {
+                let (r, sp, whole) = self.hook_raises(decl, quiet);
+                self.check_hook_raises(&cty, decl, hook_func, &r, &sp);
+                (r, sp, whole, false)
+            };
         }
         self.set_param_types(decl, &params);
+        // Posting hooks that left the return type out take the contract's
+        // `raises`; otherwise it is as written, within the contract's.
+        let (raises, raises_spans, raises_span, raises_inherited) = raises_out;
         ok.then_some(FuncSig {
             params,
             ret,
             tparams,
+            raises,
+            raises_spans,
+            raises_span,
+            raises_inherited,
         })
     }
 

@@ -1,4 +1,5 @@
-# `except` unwraps a `Result` or a `T | None`; an `int` can't fail.
+# `except` handles the errors of a call that can raise, or the `None` of a
+# `T | None`; an `int` can't fail.
 
 
 def f(n: int) -> int:

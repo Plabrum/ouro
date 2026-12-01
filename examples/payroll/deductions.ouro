@@ -40,11 +40,11 @@ def first_duplicate_id(ids: list[str]) -> str | None:
 
 def build_catalog(
     rules: list[DeductionRule],
-) -> Result[DeductionCatalog, DuplicateRuleId]:
+) -> DeductionCatalog raises DuplicateRuleId:
     dup = first_duplicate_id([r.id for r in rules])
     if dup is not None:
-        return Err(DuplicateRuleId(id=dup))
-    return Ok(DeductionCatalog(rules=rules))
+        raise DuplicateRuleId(id=dup)
+    return DeductionCatalog(rules=rules)
 
 
 def rule_ids(catalog: DeductionCatalog) -> list[str]:

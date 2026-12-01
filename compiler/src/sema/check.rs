@@ -17,6 +17,7 @@
 //! never produces a second diagnostic downstream.
 
 mod contracts;
+mod errors;
 
 /// JC-018.
 const REPEAT_NOTE: &str = "`*` repeats a `str` by an `int`: `\"-\" * 20`";
@@ -49,6 +50,28 @@ pub struct FuncSig {
     pub ret: Type,
     /// The generic parameters (`def f[T](...)`), empty for most functions.
     pub tparams: Vec<TypeParamInfo>,
+    /// The error types the function can raise (`raises A | B`), with the
+    /// span of each type in the clause and of the whole clause.
+    pub raises: Vec<DefId>,
+    pub raises_spans: Vec<Span>,
+    pub raises_span: Option<Span>,
+    /// A posting hook that left its signature out: the contract's set.
+    pub raises_inherited: bool,
+}
+
+impl FuncSig {
+    /// Placeholder values for the `raises` fields.
+    fn no_raises() -> FuncSig {
+        FuncSig {
+            params: Vec::new(),
+            ret: Type::Error,
+            tparams: Vec::new(),
+            raises: Vec::new(),
+            raises_spans: Vec::new(),
+            raises_span: None,
+            raises_inherited: false,
+        }
+    }
 }
 
 /// A generic parameter of a function or type declaration.
@@ -284,15 +307,35 @@ pub struct Typed {
     pub instances: HashMap<Span, Vec<Type>>,
     /// The bindings of the `except` clauses: the type of the success value.
     pub excepts: HashMap<Span, ExceptKind>,
+    /// Every error type used in a `raises` clause or a `raise`, sorted.
+    pub error_types: Vec<DefId>,
+    /// Calls that can raise: the call's span to the callee's error types.
+    pub raising_calls: HashMap<Span, Vec<DefId>>,
+    /// Each `raise value` statement's span to the error type.
+    pub raises_at: HashMap<Span, DefId>,
+    /// Each `try` statement, keyed by the statement's span.
+    pub tries: HashMap<Span, TryInfo>,
+}
+
+/// What the checker worked out about a `try` statement.
+#[derive(Clone, Debug, Default)]
+pub struct TryInfo {
+    /// The error types that can reach the `except` clauses.
+    pub types: Vec<DefId>,
+    /// Per arm: the (type, pattern) alternatives it can still catch.
+    pub arms: Vec<Vec<(DefId, TPat)>>,
+    /// Types the clauses handle completely (nothing passes up).
+    pub covered: Vec<DefId>,
 }
 
 /// What an `except` clause unwraps.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExceptKind {
-    /// `Result[T, E]`: the `Ok`/`Err` variants (enum, variant indexes).
-    Result { def: DefId, ok: usize, err: usize },
     /// `T | None`
     Optional,
+    /// A call that can raise: the block handles every error of the whole
+    /// right-hand side.
+    Raised { types: Vec<DefId> },
 }
 
 impl Typed {
@@ -407,6 +450,10 @@ pub fn check<'a>(
         tparams: Vec::new(),
         hint: None,
         cur_hint: None,
+        frames: Vec::new(),
+        handlers: Vec::new(),
+        pat_broken: false,
+        error_set: Default::default(),
     };
     c.types();
     c.signatures();
@@ -418,6 +465,7 @@ pub fn check<'a>(
     }
     c.member_value_cycles(module);
     c.nested_optionals();
+    c.typed.error_types = c.error_set.iter().copied().collect();
     (c.typed, c.diags)
 }
 
@@ -650,8 +698,18 @@ enum AliasState {
 
 struct FuncCtx {
     name: String,
+    name_span: Span,
     ret: Type,
     ret_span: Option<Span>,
+    raises: Vec<DefId>,
+    raises_spans: Vec<Span>,
+    /// Declared error types something in the body can raise.
+    used: HashSet<DefId>,
+    is_main: bool,
+    /// The `raises` clause is fixed elsewhere (contract hook, inherited).
+    exempt: bool,
+    /// The body calls something whose signature is unknown, which may raise.
+    unsure: bool,
 }
 
 /// Where an expected type came from, for mismatch messages.
@@ -701,6 +759,15 @@ struct Checker<'a> {
     hint: Option<Type>,
     /// `hint` as seen by the expression being synthesized.
     cur_hint: Option<Type>,
+    /// Error sites collected by the enclosing `try` bodies and one-line
+    /// `except` expressions of the current function, innermost last.
+    frames: Vec<Vec<errors::Raised>>,
+    /// The error types the enclosing handler blocks are handling (for a
+    /// bare `raise`); `None` for a handler of a `None`.
+    handlers: Vec<Option<Vec<DefId>>>,
+    /// A pattern in an `except` arm was a syntax error.
+    pat_broken: bool,
+    error_set: std::collections::BTreeSet<DefId>,
 }
 
 const NO_TRUTHINESS: &str =
@@ -1426,6 +1493,7 @@ impl Checker<'_> {
                     params: Vec::new(),
                     ret: self.lower(t, false),
                     tparams: Vec::new(),
+                    ..FuncSig::no_raises()
                 });
                 self.typed.sigs[i] = sig;
                 continue;
@@ -1498,11 +1566,16 @@ impl Checker<'_> {
                 Some(t) => self.lower(t, quiet),
                 None => Type::Error,
             };
+            let (raises, raises_spans, raises_span) = self.def_raises(i, decl, quiet);
             self.tparams.truncate(tmark);
             self.typed.sigs[i] = ok.then_some(FuncSig {
                 params,
                 ret,
                 tparams,
+                raises,
+                raises_spans,
+                raises_span,
+                raises_inherited: false,
             });
         }
         // `main`, if present, must be `def main() -> None`.
@@ -1643,6 +1716,16 @@ impl Checker<'_> {
                                     format!("`{}` types aren't supported yet", name.name),
                                 )
                             } else {
+                                if name.name == "Result" {
+                                    self.err(
+                                        Diagnostic::error(
+                                            name.span,
+                                            "`Result` doesn't exist in Ouro",
+                                        )
+                                        .with_note("declare what a function can raise: `def f(...) -> T raises E:`"),
+                                    );
+                                    return Type::Error;
+                                }
                                 let mut d = Diagnostic::error(
                                     name.span,
                                     format!("unknown type `{}`", name.name),
@@ -1771,11 +1854,27 @@ impl Checker<'_> {
                 None => Type::Error,
             },
         };
+        let sig = self.typed.sigs[id.0 as usize].clone();
+        let owner = self.typed.res.func_locs[id.0 as usize].owner;
+        let in_contract = owner.is_some_and(|o| self.typed.contract(o).is_some());
         self.func = Some(FuncCtx {
             name: decl.name.name.clone(),
+            name_span: decl.name.span,
             ret: ret.clone(),
             ret_span: decl.ret.as_ref().map(|t| t.span),
+            raises: sig.as_ref().map(|s| s.raises.clone()).unwrap_or_default(),
+            raises_spans: sig
+                .as_ref()
+                .map(|s| s.raises_spans.clone())
+                .unwrap_or_default(),
+            used: HashSet::new(),
+            is_main: self.typed.res.main_func() == Some(id),
+            unsure: false,
+            exempt: in_contract || sig.as_ref().is_some_and(|s| s.raises_inherited),
         });
+        self.frames.clear();
+        self.handlers.clear();
+        let diags_before = self.diags.len();
         self.narrow.clear();
         let span = decl.span;
         self.damaged = self
@@ -1786,6 +1885,9 @@ impl Checker<'_> {
         if self.damaged {
             self.func = None;
             return;
+        }
+        if self.diags.len() == diags_before {
+            self.unused_raises(body.span);
         }
         flow::unreachable(
             (self.srcs)(body.span.file),
@@ -1854,6 +1956,7 @@ impl Checker<'_> {
                 params: Vec::new(),
                 ret: t.clone(),
                 tparams: Vec::new(),
+                ..FuncSig::no_raises()
             });
         }
         t
@@ -1899,12 +2002,14 @@ impl Checker<'_> {
             } => self.if_stmt(branches, else_body.as_ref()),
             StmtKind::Expr(e) => self.expr_stmt(stmt, e),
             StmtKind::Match { scrutinee, arms } => self.match_stmt(stmt, scrutinee, arms),
+            StmtKind::Raise(value) => self.raise_stmt(stmt, value.as_ref()),
+            StmtKind::Try { body, arms, .. } => self.try_stmt(stmt, body, arms),
             StmtKind::Pass | StmtKind::Error => {}
         }
     }
 
-    /// `x = e except err: block` on a `Result`, `x = e except: block` on
-    /// an optional.
+    /// `x = e except err: block` on a call that can raise, `x = e except:
+    /// block` on an optional.
     fn except_let(
         &mut self,
         target: &BindTarget,
@@ -1912,37 +2017,59 @@ impl Checker<'_> {
         value: &Expr,
         ex: &Except,
     ) {
+        self.frames.push(Vec::new());
         let vt = self.synth(value);
-        let result_id = self.prelude_result();
+        let raised = self.frames.pop().unwrap_or_default();
+        let mut raised_types: Vec<DefId> = Vec::new();
+        for r in &raised {
+            if !raised_types.contains(&r.ty) {
+                raised_types.push(r.ty);
+            }
+        }
         let (ok, err) = match &vt {
-            Type::Error => (Type::Error, Type::Error),
-            Type::Named(id, _, args) if Some(*id) == result_id && args.len() == 2 => {
-                if ex.binding.is_none() {
-                    self.err(
-                        Diagnostic::error(
-                            ex.span,
-                            "`except` on a `Result` needs a name for the error",
-                        )
-                        .with_note("write `except err:`, or `except _:` to ignore the error"),
-                    );
-                }
-                let (ok, err) = (args[0].clone(), args[1].clone());
-                if let Some(id) = result_id {
-                    let info = self.typed.enum_info(id).expect("Result is an enum");
-                    let find = |n: &str| info.variants.iter().position(|v| v.name == n);
-                    if let (Some(ok_i), Some(err_i)) = (find("Ok"), find("Err")) {
-                        self.typed.excepts.insert(
-                            value.span,
-                            ExceptKind::Result {
-                                def: id,
-                                ok: ok_i,
-                                err: err_i,
-                            },
+            _ if !raised_types.is_empty() => {
+                // Every error of the whole right-hand side is handled here.
+                let named = |c: &Self, t: DefId| {
+                    Type::Named(
+                        t,
+                        c.typed.types[t.0 as usize].name.as_str().into(),
+                        Vec::new(),
+                    )
+                };
+                let mut err = Type::Error;
+                if let Some(b) = ex.binding.as_ref().filter(|b| b.name != "_") {
+                    if raised_types.len() == 1 {
+                        err = named(self, raised_types[0]);
+                    } else {
+                        let names: Vec<String> = raised_types
+                            .iter()
+                            .map(|t| format!("`{}`", self.typed.types[t.0 as usize].name))
+                            .collect();
+                        let list = match names.split_last() {
+                            Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
+                            None => String::new(),
+                        };
+                        self.err(
+                            Diagnostic::error(
+                                b.span,
+                                format!(
+                                    "`{}` would be {list}; a name can hold only one type",
+                                    b.name
+                                ),
+                            )
+                            .with_note("use a `try` with one `except` clause per type"),
                         );
                     }
                 }
-                (ok, err)
+                self.typed.excepts.insert(
+                    value.span,
+                    ExceptKind::Raised {
+                        types: raised_types.clone(),
+                    },
+                );
+                (vt.clone(), err)
             }
+            Type::Error => (Type::Error, Type::Error),
             Type::Optional(inner) => {
                 if let Some(b) = &ex.binding {
                     self.err(
@@ -1957,10 +2084,10 @@ impl Checker<'_> {
                 self.err(
                     Diagnostic::error(
                         value.span,
-                        format!("`except` needs a `Result` or a `T | None`, but this is `{other}`"),
+                        format!("`except` needs a call that can raise or a `T | None`, but this is `{other}`"),
                     )
                     .with_primary_label(format!("this is `{other}`, which can't fail"))
-                    .with_note("`except` unwraps the success value of a `Result[T, E]` or a `T | None` and runs its block otherwise"),
+                    .with_note("`except` handles the errors of a call that can raise, or the `None` of a `T | None`"),
                 );
                 (Type::Error, Type::Error)
             }
@@ -1971,13 +2098,16 @@ impl Checker<'_> {
             }
         }
         let mark = self.narrow.len();
+        self.handlers
+            .push((!raised_types.is_empty()).then(|| raised_types.clone()));
         self.block(&ex.block);
+        self.handlers.pop();
         self.narrow.truncate(mark);
         if !self.damaged && flow::block_flow(&ex.block, &self.unknown_stmts) == flow::Flow::Falls {
             self.err(
                 Diagnostic::error(ex.span, "the `except` block must leave the function")
                     .with_primary_label("this block can reach its end")
-                    .with_note("end it with a `return`; after an `except`, the name holds the success value, so the failure case must not continue"),
+                    .with_note("end it with a `return` or a `raise`; after an `except`, the name holds the success value, so the failure case must not continue"),
             );
         }
         let t = match ty {
@@ -2001,15 +2131,6 @@ impl Checker<'_> {
             if let Some(&id) = self.typed.res.bindings.get(&ident.span) {
                 self.typed.local_types[id.0 as usize] = t;
             }
-        }
-    }
-
-    /// The prelude's `Result` enum.
-    fn prelude_result(&self) -> Option<DefId> {
-        let m = self.typed.res.prelude()?;
-        match self.typed.res.scopes.get(m)?.own.get("Result")? {
-            Item::Type(id) => Some(*id),
-            _ => None,
         }
     }
 
@@ -2097,14 +2218,9 @@ impl Checker<'_> {
                 }
                 if !t.is_error() && t != Type::None {
                     let call = self.short(e, "...");
-                    let mut d = Diagnostic::error(e.span, "the result of this call is not used")
+                    let d = Diagnostic::error(e.span, "the result of this call is not used")
                         .with_primary_label(format!("this is `{t}`"))
                         .with_note(format!("write `_ = {call}` to discard it explicitly"));
-                    if matches!(&t, Type::Named(id, ..) if Some(*id) == self.prelude_result()) {
-                        d = d.with_note(
-                            "a `Result` may be an `Err`: handle it with `match` or `except`",
-                        );
-                    }
                     self.err(d);
                 }
             }
@@ -3562,6 +3678,12 @@ impl Checker<'_> {
     // ----- calls ----------------------------------------------------------
 
     fn call(&mut self, call: &Expr, func: &Expr, args: &[Arg]) -> Type {
+        let t = self.call_inner(call, func, args);
+        self.note_call_raises(call, func);
+        t
+    }
+
+    fn call_inner(&mut self, call: &Expr, func: &Expr, args: &[Arg]) -> Type {
         let hint = self.cur_hint.take();
         if let ExprKind::Field { base, name } = &func.kind {
             if !self.typed.res.uses.contains_key(&func.span) {
@@ -3943,7 +4065,7 @@ impl Checker<'_> {
             )
             .with_primary_label(format!("nothing here determines `{name}`"));
             d = d.with_note(
-                "give the result a type from its context, as in `x: Result[int, str] = ...`, or return it from a function that declares its type",
+                "add a type annotation to the name, or return it from a function that declares its type",
             );
             self.err(d);
             return None;
@@ -4056,7 +4178,11 @@ impl Checker<'_> {
             .filter(|t| matches!(&t.kind, TypeKind::Enum(o) if o.variants.iter().any(|v| v.name == name.name)))
             .map(|t| t.name.as_str())
             .collect();
-        if let Some(s) = did_you_mean(&name.name, e.variants.iter().map(|v| v.name.as_str())) {
+        if matches!(name.name.as_str(), "Ok" | "Err") {
+            d = d
+                .with_note("`Ok` and `Err` don't exist in Ouro; handle errors with `try`/`except`");
+        } else if let Some(s) = did_you_mean(&name.name, e.variants.iter().map(|v| v.name.as_str()))
+        {
             d = d.with_note(format!("did you mean `{s}`?"));
         } else if let [other] = elsewhere.as_slice() {
             d = d.with_note(format!(
@@ -7090,7 +7216,7 @@ def g(a: B) -> bool:
     }
 
     #[test]
-    fn generic_enums_and_result() {
+    fn generic_enums() {
         let tree = "enum Tree[T]:\n    Leaf\n    Node(left: Tree[T], value: T, right: Tree[T])\n\n";
         ok(&format!("{tree}def f() -> Tree[int]:\n    return Tree.Node(left=Tree.Leaf, value=1, right=Tree.Leaf)\n"));
         assert_eq!(
@@ -7104,40 +7230,58 @@ def g(a: B) -> bool:
             diags(&format!("{tree}def size(t: Tree[int]) -> int:\n    match t:\n        case Leaf:\n            return 0\n")),
             ["this `match` doesn't handle every case"]
         );
-        // `Ok` and `Err` take their type arguments from the context.
-        ok("def f(b: bool) -> Result[int, str]:\n    if b:\n        return Ok(1)\n    return Err(\"no\")\n");
+        // A user-declared generic outcome takes its type arguments from the
+        // context.
+        let outcome = "enum Outcome[T, E]:\n    Good(value: T)\n    Bad(error: E)\n\n";
+        ok(&format!("{outcome}def f(b: bool) -> Outcome[int, str]:\n    if b:\n        return Outcome.Good(1)\n    return Outcome.Bad(\"no\")\n"));
         assert_eq!(
-            diags("def f() -> Result[int, str]:\n    return Ok(\"a\")\n"),
-            ["expected `Result[int, str]`, found `Result[str, str]`"]
+            diags(&format!(
+                "{outcome}def f() -> Outcome[int, str]:\n    return Outcome.Good(\"a\")\n"
+            )),
+            ["expected `Outcome[int, str]`, found `Outcome[str, str]`"]
         );
         assert_eq!(
-            diags("def f() -> int:\n    x = Ok(1)\n    return 1\n"),
-            ["can't tell what type `E` is in this use of `Ok`"]
+            diags(&format!(
+                "{outcome}def f() -> int:\n    x = Outcome.Good(1)\n    return 1\n"
+            )),
+            ["can't tell what type `E` is in this use of `Outcome.Good`"]
         );
-        ok("def f(r: Result[int, str]) -> int:\n    match r:\n        case Ok(v):\n            return v\n        case Err(e):\n            return len(e)\n");
         assert_eq!(
-            diags("def f(r: Result[int, str]) -> int:\n    match r:\n        case Ok(v):\n            return v\n"),
-            ["this `match` doesn't handle every case"]
-        );
-        // An `Ok` payload has the instantiated type.
-        assert_eq!(
-            diags("def f(r: Result[int, str]) -> str:\n    match r:\n        case Ok(v):\n            return v\n        case Err(e):\n            return e\n"),
+            diags(&format!("{outcome}def f(r: Outcome[int, str]) -> str:\n    match r:\n        case Good(v):\n            return v\n        case Bad(e):\n            return e\n")),
             ["expected `str`, found `int`"]
+        );
+    }
+
+    #[test]
+    fn result_ok_and_err_are_removed() {
+        assert_eq!(
+            diags("def f() -> Result[int, str]:\n    return 1\n"),
+            ["`Result` doesn't exist in Ouro"]
         );
         assert_eq!(
             diags("def f() -> int:\n    return Ok(1)\n"),
-            ["can't tell what type `E` is in this use of `Ok`"]
+            ["`Ok` doesn't exist in Ouro"]
+        );
+        assert_eq!(
+            diags("def f() -> int:\n    return Err(\"x\")\n"),
+            ["`Err` doesn't exist in Ouro"]
+        );
+        // A user's own `Ok` case still works.
+        ok("enum Status:\n    Ok\n    Bad\n\ndef f() -> Status:\n    return Status.Ok\n");
+        assert_eq!(
+            diags("enum Status:\n    Bad\n\ndef f(s: Status) -> int:\n    match s:\n        case Ok:\n            return 1\n        case Bad:\n            return 2\n"),
+            ["`Status` has no case `Ok`"]
         );
     }
 
     #[test]
     fn except_clauses() {
-        let find = "def find(n: int) -> str | None:\n    return None\n\ndef parse(s: str) -> Result[int, str]:\n    return Ok(1)\n\n";
+        let find = "record Oops:\n    message: str\n\ndef find(n: int) -> str | None:\n    return None\n\ndef parse(s: str) -> int raises Oops:\n    if s == \"\":\n        raise Oops(message=s)\n    return 1\n\n";
         ok(&format!("{find}def f() -> str:\n    s = find(1) except:\n        return \"none\"\n    return s\n"));
         ok(&format!(
             "{find}def f() -> str:\n    s = find(1) except: return \"none\"\n    return s\n"
         ));
-        ok(&format!("{find}def f(s: str) -> Result[int, str]:\n    n = parse(s) except e:\n        return Err(e)\n    return Ok(n + 1)\n"));
+        ok(&format!("{find}def f(s: str) -> int raises Oops:\n    n = parse(s) except e:\n        raise e\n    return n + 1\n"));
         // The bound value has the success type.
         assert_eq!(
             diags(&format!(
@@ -7148,7 +7292,7 @@ def g(a: B) -> bool:
         // The error has the error type.
         assert_eq!(
             diags(&format!("{find}def f(s: str) -> int:\n    n = parse(s) except e:\n        return e\n    return n\n")),
-            ["expected `int`, found `str`"]
+            ["expected `int`, found `Oops`"]
         );
         // The block must leave the function.
         assert_eq!(
@@ -7157,27 +7301,230 @@ def g(a: B) -> bool:
             )),
             ["the `except` block must leave the function"]
         );
-        // A name for a `Result`'s error; none for an optional.
-        assert_eq!(
-            diags(&format!("{find}def f(s: str) -> int:\n    n = parse(s) except:\n        return 0\n    return n\n")),
-            ["`except` on a `Result` needs a name for the error"]
-        );
+        // A name for an optional's `None` is an error.
         assert_eq!(
             diags(&format!("{find}def f() -> str:\n    s = find(1) except e:\n        return \"\"\n    return s\n")),
             ["`except` on a `T | None` has no error to name"]
         );
         assert_eq!(
             diags("def f(n: int) -> int:\n    x = n except:\n        return 0\n    return x\n"),
-            ["`except` needs a `Result` or a `T | None`, but this is `int`"]
+            ["`except` needs a call that can raise or a `T | None`, but this is `int`"]
         );
         // An annotation checks the success type.
         ok(&format!("{find}def f() -> str | None:\n    s: str | None = find(1) except: return None\n    return s\n"));
         // `_` ignores the error.
         ok(&format!("{find}def f(s: str) -> int:\n    n = parse(s) except _:\n        return 0\n    return n\n"));
-        // Discarding a `Result` needs `_ =`.
+        // A call that can raise is a fine statement only if it returns `None`.
         assert_eq!(
-            diags(&format!("{find}def f() -> None:\n    parse(\"1\")\n")),
+            diags(&format!(
+                "{find}def f() -> None raises Oops:\n    parse(\"1\")\n"
+            )),
             ["the result of this call is not used"]
+        );
+    }
+
+    const ERRS: &str = "\
+record Oops:
+    message: str
+
+enum Bad:
+    NotFound(id: int)
+    Locked
+    Gone
+
+enum Other:
+    Locked
+    Weird
+
+def boom(n: int) -> int raises Oops:
+    raise Oops(message=\"x\")
+
+def multi(n: int) -> int raises Bad | Oops:
+    if n > 0:
+        raise Bad.Gone
+    raise Oops(message=\"y\")
+
+";
+
+    fn errs(body: &str) -> Vec<String> {
+        diags(&format!("{ERRS}{body}"))
+    }
+
+    fn errs_ok(body: &str) {
+        let d = errs(body);
+        assert!(d.is_empty(), "{d:?}\n{body}");
+    }
+
+    #[test]
+    fn raises_and_propagation() {
+        errs_ok("def f() -> int raises Oops:\n    return boom(1)\n");
+        errs_ok("def f() -> int raises Oops:\n    return boom(1) + boom(2)\n");
+        errs_ok("def f() -> str raises Oops:\n    return f\"{boom(1)}\"\n");
+        errs_ok("def f(b: bool) -> int raises Oops:\n    return boom(1) if b else 0\n");
+        errs_ok("def f() -> None raises Oops:\n    _ = boom(1)\n");
+        errs_ok("def f() -> None raises Oops:\n    raise Oops(message=\"a\")\n");
+        // undeclared
+        assert_eq!(
+            errs("def f() -> int:\n    return boom(1)\n"),
+            ["`boom` can raise `Oops`, which `f` doesn't declare"]
+        );
+        assert_eq!(
+            errs("def f() -> int:\n    return multi(1)\n"),
+            ["`multi` can raise `Bad` and `Oops`, which `f` doesn't declare"]
+        );
+        assert_eq!(
+            errs("def f() -> None:\n    raise Oops(message=\"a\")\n"),
+            ["`f` doesn't declare `raises Oops`"]
+        );
+        assert_eq!(
+            errs("def main() -> None:\n    x = boom(1)\n    print(x)\n"),
+            ["`boom` can raise `Oops`, which `main` can't pass on"]
+        );
+        assert_eq!(
+            errs("def main() -> None:\n    raise Oops(message=\"a\")\n"),
+            ["`main` can't raise"]
+        );
+        assert_eq!(
+            errs("def main() -> None raises Oops:\n    print(1)\n"),
+            ["`main` can't raise"]
+        );
+        // exactness
+        assert_eq!(
+            errs("def f() -> int raises Oops:\n    return 1\n"),
+            ["`f` declares `raises Oops`, but nothing in it raises `Oops`"]
+        );
+        assert_eq!(
+            errs("def f() -> int raises Oops | Bad:\n    return boom(1)\n"),
+            ["`f` declares `raises Bad`, but nothing in it raises `Bad`"]
+        );
+        // type validity
+        assert_eq!(
+            errs("def f() -> int raises int:\n    return 1\n"),
+            ["`int` can't be raised"]
+        );
+        assert_eq!(
+            errs("def f() -> int raises Oops | Oops:\n    return boom(1)\n"),
+            ["`Oops` is listed twice in `raises`"]
+        );
+        assert_eq!(
+            errs("def f() -> None:\n    raise \"x\"\n"),
+            ["`str` can't be raised"]
+        );
+        assert_eq!(
+            diags("record P[T]:\n    v: T\ndef f() -> int raises P[int]:\n    return 1\n"),
+            ["`P[int]` can't be raised"]
+        );
+        assert_eq!(
+            diags(
+                "record R:\n    v: int\n    property p(self) -> int raises R:\n        return 1\n"
+            ),
+            ["a property can't raise"]
+        );
+        // top-level values
+        assert_eq!(
+            errs("X = boom(1)\n"),
+            ["a top-level value can't call `boom`, which can raise `Oops`"]
+        );
+    }
+
+    #[test]
+    fn try_except_rules() {
+        // full coverage by type, case, or wildcard
+        errs_ok("def f() -> int:\n    try:\n        return boom(1)\n    except Oops as e:\n        return len(e.message)\n");
+        errs_ok(
+            "def f() -> int:\n    try:\n        return boom(1)\n    except:\n        return 0\n",
+        );
+        errs_ok("def f() -> int:\n    try:\n        return boom(1)\n    except e:\n        return len(e.message)\n");
+        errs_ok("def f() -> int:\n    try:\n        return multi(1)\n    except Oops:\n        return 0\n    except NotFound(id=i):\n        return i\n    except Locked | Gone:\n        return 2\n");
+        // partially handled passes up; undeclared is an error with a note
+        assert_eq!(
+            errs("def f() -> int:\n    try:\n        return multi(1)\n    except Oops:\n        return 0\n    except NotFound(id=i):\n        return i\n"),
+            ["`multi` can raise `Bad`, which `f` doesn't declare"]
+        );
+        errs_ok("def f() -> int raises Bad:\n    try:\n        return multi(1)\n    except Oops:\n        return 0\n    except NotFound(id=i):\n        return i\n");
+        // bare raise
+        errs_ok("def f() -> int raises Oops:\n    try:\n        return boom(1)\n    except Oops:\n        raise\n");
+        assert_eq!(
+            errs("def f() -> int raises Oops:\n    raise\n"),
+            ["a bare `raise` only works inside an `except` block"]
+        );
+        // handler errors go outward
+        errs_ok("def f() -> int raises Oops:\n    try:\n        return boom(1)\n    except Oops:\n        return boom(2)\n");
+        assert_eq!(
+            errs("def f() -> int:\n    try:\n        return boom(1)\n    except Oops:\n        return boom(2)\n"),
+            ["`boom` can raise `Oops`, which `f` doesn't declare"]
+        );
+        // nothing raises
+        assert_eq!(
+            errs("def f() -> int:\n    try:\n        return 1\n    except:\n        return 0\n"),
+            ["nothing in this `try` can raise"]
+        );
+        // pattern errors
+        assert_eq!(
+            errs("def f() -> int:\n    try:\n        return boom(1)\n    except Bad:\n        return 0\n"),
+            ["`Bad` is never raised in this `try`"]
+        );
+        assert_eq!(
+            errs("def f() -> int:\n    try:\n        return boom(1)\n    except Missing:\n        return 0\n"),
+            ["no error raised in this `try` has a case `Missing`"]
+        );
+        assert_eq!(
+            errs("def g() -> int raises Bad | Other:\n    if 1 > 0:\n        raise Bad.Gone\n    raise Other.Weird\n\ndef f() -> int:\n    try:\n        return g()\n    except Locked:\n        return 0\n    except _:\n        return 1\n"),
+            ["`Locked` is a case of both `Bad` and `Other`"]
+        );
+        assert_eq!(
+            errs("def f() -> int:\n    try:\n        return boom(1)\n    except Oops:\n        return 0\n    except:\n        return 1\n"),
+            ["this `except` can never run"]
+        );
+        assert_eq!(
+            errs("def f() -> int:\n    try:\n        return multi(1)\n    except e:\n        return 0\n"),
+            ["`e` would be `Bad` or `Oops`; a name can hold only one type"]
+        );
+        assert_eq!(
+            errs("def f() -> int:\n    try:\n        return boom(1)\n    except (Oops, Oops):\n        return 0\n"),
+            ["an `except` pattern must match an error: a type, one of its cases, or `_`"]
+        );
+    }
+
+    #[test]
+    fn one_line_except_on_raising_calls() {
+        errs_ok("def f() -> int raises Oops:\n    n = boom(1) except e:\n        raise e\n    return n\n");
+        errs_ok("def f() -> int:\n    n = boom(1) except:\n        return 0\n    return n\n");
+        errs_ok("def f() -> int:\n    n = multi(1) except _:\n        return 0\n    return n\n");
+        assert_eq!(
+            errs("def f() -> int:\n    n = multi(1) except e:\n        return 0\n    return n\n"),
+            ["`e` would be `Bad` or `Oops`; a name can hold only one type"]
+        );
+        assert_eq!(
+            errs("def f() -> int:\n    n = boom(1) except:\n        print(1)\n    return n\n"),
+            ["the `except` block must leave the function"]
+        );
+        // errors take precedence over the optional
+        errs_ok("def opt(n: int) -> int | None raises Oops:\n    raise Oops(message=\"x\")\n\ndef f() -> int:\n    a = opt(1) except: return 0\n    b = a except: return 1\n    return b\n");
+        // a bare raise doesn't work in the handler of a None
+        assert_eq!(
+            errs("def g(x: int | None) -> int raises Oops:\n    v = x except:\n        raise\n    return v\n"),
+            ["a bare `raise` only works inside an `except` block"]
+        );
+    }
+
+    #[test]
+    fn contract_raises() {
+        let c = "contract Source:\n    def read(n: int) -> int raises Oops\n\nmodule Raiser implements Source:\n    def read(n: int) -> int raises Oops:\n        raise Oops(message=\"x\")\n\nmodule Plain implements Source:\n    def read(n: int) -> int:\n        return n\n\n";
+        errs_ok(&format!(
+            "{c}def f(s: Source) -> int raises Oops:\n    return s.read(1)\n"
+        ));
+        assert_eq!(
+            errs(&format!(
+                "{c}def f(s: Source) -> int:\n    return s.read(1)\n"
+            )),
+            ["`s.read` can raise `Oops`, which `f` doesn't declare"]
+        );
+        // a direct call uses the implementation's own set
+        errs_ok(&format!("{c}def f() -> int:\n    return Plain.read(1)\n"));
+        assert_eq!(
+            errs("contract Source:\n    def read(n: int) -> int\n\nmodule Raiser implements Source:\n    def read(n: int) -> int raises Oops:\n        raise Oops(message=\"x\")\n"),
+            ["`Raiser.read` can raise `Oops`, which `Source.read` doesn't declare"]
         );
     }
 }

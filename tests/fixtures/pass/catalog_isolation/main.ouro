@@ -22,10 +22,9 @@ record App:
 def make_app(
     name: str,
     descriptors: list[PostingDescriptor[Invoice]],
-) -> Result[App, DuplicateRuleId]:
-    catalog = build_catalog(descriptors) except err:
-        return Err(err)
-    return Ok(App(name=name, rules=catalog))
+) -> App raises DuplicateRuleId:
+    catalog = build_catalog(descriptors)
+    return App(name=name, rules=catalog)
 
 
 def run(app: App, invoice: Invoice) -> None:

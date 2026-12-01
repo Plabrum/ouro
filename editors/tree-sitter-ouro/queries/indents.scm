@@ -19,6 +19,8 @@
   (match_statement)
   (case_clause)
   (except_clause)
+  (try_statement)
+  (except_arm)
   (property_definition)
   (if_statement)
   (elif_clause)
@@ -42,11 +44,13 @@
 [
   (elif_clause)
   (else_clause)
+  (except_arm)
   ")"
   "]"
 ] @indent.branch
 
 [
   (return_statement)
+  (raise_statement)
   (pass_statement)
 ] @indent.dedent

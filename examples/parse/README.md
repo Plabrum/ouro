@@ -47,8 +47,8 @@ ouro run examples/parse/main.ouro
   `""` at the end of the line with `except:`).
 - Recursive enums, exhaustive `match`, list patterns (`[s, *rest]`),
   `case _` where only one variant matters.
-- `Result` and `except err:` threading errors through every stage, so
-  nothing traps; `checked_add/sub/mul/div/mod/pow` for overflow and zero
+- `raises Failure` threading errors through every stage with no code at the
+  calls, so nothing traps; `checked_add/sub/mul/div/mod/pow` for overflow and zero
   divisors.
 - Tail calls for every loop (token scan, left-associative operator chains,
   the line driver).

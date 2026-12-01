@@ -1,12 +1,14 @@
-def half(n: int) -> Result[int, str]:
+def half(n: int) -> int raises Problem:
     if n < 0:
-        return Err("negative")
-    return Ok(n // 2)
+        raise Problem(message="negative")
+    return n // 2
 
-def quarter(n: int) -> Result[int, str]:
+def quarter(n: int) -> int raises Problem:
     if half(n
         h = 2
-        q = half(n) except err:
-            return Err(err)
-        return Ok(q // h)
-    return Ok(0)
+        q = half(n)
+        return q // h
+    return 0
+
+record Problem:
+    message: str

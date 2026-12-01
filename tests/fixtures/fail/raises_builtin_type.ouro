@@ -1,0 +1,5 @@
+def f() -> int raises int:
+    return 1
+
+def main() -> None:
+    print("ok")

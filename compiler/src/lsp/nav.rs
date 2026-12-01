@@ -326,10 +326,11 @@ fn hook_of_contract(a: &Analysis, span: Span) -> Option<Found> {
         return Some(Found {
             span,
             hover: Some(format!(
-                "def {}({}) -> {}",
+                "def {}({}) -> {}{}",
                 hook,
                 params.join(", "),
-                sig.ret.subst(&map)
+                sig.ret.subst(&map),
+                raises_text(a, &sig.raises)
             )),
             definition: Some(decl.name.span),
         });
@@ -467,6 +468,18 @@ fn binding(name: &str, ty: &Type) -> Option<String> {
 /// A generic function shows its type parameters at its declaration
 /// (`def first[T: Eq](xs: list[T]) -> T`), and the instantiated signature at
 /// a call that was instantiated (`def first(xs: list[int]) -> int`).
+/// ` raises A | B`, or nothing.
+fn raises_text(a: &Analysis, raises: &[DefId]) -> String {
+    if raises.is_empty() {
+        return String::new();
+    }
+    let names: Vec<&str> = raises
+        .iter()
+        .map(|t| a.typed.types[t.0 as usize].name.as_str())
+        .collect();
+    format!(" raises {}", names.join(" | "))
+}
+
 fn signature(a: &Analysis, f: FuncId, at: Option<Span>) -> Option<String> {
     let sig = a.typed.sigs[f.0 as usize].as_ref()?;
     let method = !a.typed.res.is_top_level(f);
@@ -504,8 +517,9 @@ fn signature(a: &Analysis, f: FuncId, at: Option<Span>) -> Option<String> {
     let head = decl.head.as_str();
     let name = &decl.name.name;
     Some(format!(
-        "{head} {name}{generics}({params}) -> {}",
-        sig.ret.subst(&map)
+        "{head} {name}{generics}({params}) -> {}{}",
+        sig.ret.subst(&map),
+        raises_text(a, &sig.raises)
     ))
 }
 
@@ -574,7 +588,21 @@ fn block(b: &Block, out: &mut Vec<KwArg>) {
                     block(&ex.block, out);
                 }
             }
-            StmtKind::Return(Some(e)) | StmtKind::Expr(e) => expr(e, out),
+            StmtKind::Return(Some(e)) | StmtKind::Raise(Some(e)) | StmtKind::Expr(e) => {
+                expr(e, out)
+            }
+            StmtKind::Try { body, arms, .. } => {
+                block(body, out);
+                for arm in arms {
+                    if let Some(p) = &arm.pattern {
+                        pattern(p, out);
+                    }
+                    if let Some(g) = &arm.guard {
+                        expr(g, out);
+                    }
+                    block(&arm.body, out);
+                }
+            }
             StmtKind::If {
                 branches,
                 else_body,
@@ -597,7 +625,7 @@ fn block(b: &Block, out: &mut Vec<KwArg>) {
                     block(&arm.body, out);
                 }
             }
-            StmtKind::Return(None) | StmtKind::Pass | StmtKind::Error => {}
+            StmtKind::Return(None) | StmtKind::Raise(None) | StmtKind::Pass | StmtKind::Error => {}
         }
     }
 }
@@ -1021,10 +1049,13 @@ def area(s: Shape) -> int:
         case _:
             return 1
 
-def parse(n: int) -> Result[int, str]:
+record ParseError:
+    message: str
+
+def parse(n: int) -> int raises ParseError:
     if n < 0:
-        return Err(\"negative\")
-    return Ok(n)
+        raise ParseError(message=\"negative\")
+    return n
 
 def use(p: Point) -> int:
     match p:
@@ -1073,14 +1104,21 @@ def main() -> None:
         assert_eq!(h("y=y", 0, 2).as_deref(), Some("y: int"));
         // Keyword arguments of a case constructor.
         assert_eq!(h("radius=2", 0, 0).as_deref(), Some("radius: int"));
-        // The prelude's `Result`: cases with the instantiated payload.
+        // Error types in `raises` and in `raise`; signatures show `raises`.
         assert_eq!(
-            h("Err(\"negative", 0, 0).as_deref(),
-            Some("Result.Err(error: str)")
+            h("raises ParseError", 0, 8).as_deref(),
+            Some("record ParseError")
         );
-        assert_eq!(h("Ok(n)", 0, 0).as_deref(), Some("Result.Ok(value: int)"));
+        assert_eq!(
+            h("raise ParseError(", 0, 6).as_deref(),
+            Some("record ParseError")
+        );
+        assert_eq!(
+            h("parse(n: int)", 0, 0).as_deref(),
+            Some("def parse(n: int) -> int raises ParseError")
+        );
         // `except` bindings.
-        assert_eq!(h("except err", 0, 7).as_deref(), Some("err: str"));
+        assert_eq!(h("except err", 0, 7).as_deref(), Some("err: ParseError"));
         assert_eq!(h("v = parse", 0, 0).as_deref(), Some("v: int"));
         // Generic signatures: declared, and instantiated at each call.
         assert_eq!(
@@ -1136,11 +1174,8 @@ def main() -> None:
         assert_eq!(def("x=0", 0, 0), decl("x: int", 0));
         // A generic function's name from its call.
         assert_eq!(def("identity(5)", 0, 0), decl("identity[T]", 0));
-        // `Ok` is declared in the prelude, which the server never opens.
-        let a = analysis(ENUMS);
-        let pos = ENUMS.find("Ok(n)").unwrap();
-        let d = at(&a, FileId(0), pos).and_then(|f| f.definition).unwrap();
-        assert_eq!(d.file, crate::sema::modules::PRELUDE_FILE);
+        // An error type in `raises` goes to its declaration.
+        assert_eq!(def("raises ParseError", 0, 8), decl("ParseError:", 0));
     }
 
     const CONTRACT_SRC: &str = "\
@@ -1173,5 +1208,59 @@ def main() -> None:
         assert_eq!(text, "name");
         let (start, _) = def_at(CONTRACT_SRC, "name(subject: Person)", 0).unwrap();
         assert_eq!(start, CONTRACT_SRC.find("name(subject: T)").unwrap());
+    }
+
+    const TRY_SRC: &str = "\
+record Oops:
+    message: str
+
+enum Bad:
+    NotFound(id: int)
+    Gone
+
+def boom(n: int) -> int raises Bad | Oops:
+    if n > 0:
+        raise Bad.NotFound(n)
+    raise Oops(message=\"x\")
+
+def run(n: int) -> str:
+    try:
+        return str(boom(n))
+    except NotFound(id=found):
+        return str(found)
+    except Oops as problem:
+        return problem.message
+    except Gone:
+        return \"gone\"
+";
+
+    #[test]
+    fn hover_and_definition_in_try_except() {
+        let h = |needle, n, off| hover_at(TRY_SRC, needle, n, off);
+        // Bindings in `except` patterns have the error's types.
+        assert_eq!(h("id=found", 0, 3).as_deref(), Some("found: int"));
+        assert_eq!(h("as problem", 0, 3).as_deref(), Some("problem: Oops"));
+        assert_eq!(h("problem.message", 0, 0).as_deref(), Some("problem: Oops"));
+        // The case and the type are named in the pattern.
+        assert_eq!(
+            h("except NotFound", 0, 7).as_deref(),
+            Some("Bad.NotFound(id: int)")
+        );
+        assert_eq!(h("except Oops", 0, 7).as_deref(), Some("record Oops"));
+        // The signature of a function that raises.
+        assert_eq!(
+            h("boom(n: int)", 0, 0).as_deref(),
+            Some("def boom(n: int) -> int raises Bad | Oops")
+        );
+        // A use of a binding goes to the pattern that binds it.
+        let (at_def, text) = def_at(TRY_SRC, "found)", 0).unwrap();
+        assert_eq!(text, "found");
+        assert_eq!(at_def, TRY_SRC.find("found").unwrap());
+        let (_, text) = def_at(TRY_SRC, "problem.message", 0).unwrap();
+        assert_eq!(text, "problem");
+        // The error type in `raises` goes to its declaration.
+        let (at_def, text) = def_at(TRY_SRC, "Bad | Oops", 0).unwrap();
+        assert_eq!(text, "Bad");
+        assert_eq!(at_def, TRY_SRC.find("Bad:").unwrap());
     }
 }

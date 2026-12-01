@@ -15,8 +15,8 @@ The output is the trace in `expected.stdout`, which the examples test checks.
 
 - `ledger.ouro`: the platform. `Entry`, `PostedEntry`, `Ledger`, the
   `PostingRule[Source]` contract, `PostingDescriptor`, `PostingCatalog`
-  (built by `build_catalog`, which returns `Result[PostingCatalog[S],
-  DuplicateRuleId]`), validation of rule output, the engine-owned `diff`,
+  (built by `build_catalog`, which is `-> PostingCatalog[S] raises
+  DuplicateRuleId`), validation of rule output, the engine-owned `diff`,
   `commit`, and the closed-period policy. It knows nothing about invoices.
 - `invoices.ouro`: the domain. `InvoiceId`, `Line`, `Invoice`,
   `InvoiceState` (`Draft` / `Approved(on: Date)`), and the
@@ -37,7 +37,7 @@ is committed the diff is empty.
 ## Language parts it uses
 
 Records and generic records, enums with data (`InvoiceState`, `Account`),
-newtypes, `Date` with comparison, `Result` with `except`, list patterns and
+newtypes, `Date` with comparison, `raises` with `try`/`except`, list patterns and
 comprehensions, tail recursion, contracts, the `posting` form with its
 generated `descriptor`, multi-module imports, `replace`, and f-string format
 specs.

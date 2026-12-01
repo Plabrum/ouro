@@ -1,5 +1,4 @@
 # The prelude: names that are in scope in every Ouro file.
-
-enum Result[T, E]:
-    Ok(value: T)
-    Err(error: E)
+#
+# It is empty. (`Result`, `Ok` and `Err` don't exist in Ouro: a function lists
+# what it can raise with `raises`.)

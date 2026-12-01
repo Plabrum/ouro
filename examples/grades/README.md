@@ -16,8 +16,9 @@ ouro run examples/grades/main.ouro
 
 - `record Student`, and `enum ParseError` with payload cases
   (`WrongFieldCount`, `NotANumber`, `OutOfRange`), described by a `match`.
-- `Result[int, ParseError]` and `except e: return Err(e)` to pass a parse
-  error up, `except:` on `parse_int`.
+- `-> int raises ParseError`: parse errors pass up with no code at the call,
+  `except e:` handles one in `parse_all`, and `except:` on `parse_int` raises
+  the right `ParseError`.
 - Matching a list's shape (`case [name, a, b, c]`, `case [first, *rest]`).
 - List comprehensions with `if`, `sum`, `len`, `join`.
 - f-string format specs (`<18`, `>8`, `>2`) for alignment.

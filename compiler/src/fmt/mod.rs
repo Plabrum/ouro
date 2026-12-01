@@ -484,6 +484,16 @@ impl<'a> Formatter<'a> {
             out.push(self.type_expr(ret));
             self.last_end = ret.span.end;
         }
+        if let Some(raises) = &d.raises {
+            out.push(text(" raises "));
+            for (i, t) in raises.types.iter().enumerate() {
+                if i > 0 {
+                    out.push(text(" | "));
+                }
+                out.push(self.type_expr(t));
+            }
+            self.last_end = raises.span.end;
+        }
         let Some(body) = d.body.as_ref() else {
             // A required hook in a contract: the signature alone.
             self.last_end = d.span.end;
@@ -803,6 +813,14 @@ impl<'a> Formatter<'a> {
                     out.push(self.expr(v, end));
                 }
             }
+            StmtKind::Raise(value) => {
+                out.push(text("raise"));
+                if let Some(v) = value {
+                    out.push(text(" "));
+                    out.push(self.expr(v, end));
+                }
+            }
+            StmtKind::Try { body, arms, .. } => return self.try_stmt(s, body, arms, limit),
             StmtKind::Pass => out.push(text("pass")),
             StmtKind::Expr(e) => out.push(self.expr(e, end)),
             StmtKind::If {
@@ -846,6 +864,53 @@ impl<'a> Formatter<'a> {
             out.push(self.stmt(&ex.block.stmts[0], limit));
         } else {
             self.body(&ex.block, col, limit, &mut out);
+        }
+        Doc::Concat(out)
+    }
+
+    /// `try:` and its `except` arms.
+    fn try_stmt(&mut self, s: &Stmt, body: &Block, arms: &[ExceptArm], limit: usize) -> Doc {
+        let col = column(self.src, s.span.start);
+        let mut out = vec![text("try:")];
+        self.last_end = s.span.start + "try".len();
+        let first_arm = arms.first().map_or(limit, |a| a.span.start);
+        self.body(body, col, first_arm, &mut out);
+        for (i, arm) in arms.iter().enumerate() {
+            self.clause_leading(arm.span.start, &mut out);
+            out.push(Doc::HardLine);
+            out.push(text("except"));
+            let mut from = arm.span.start + "except".len();
+            if let Some(p) = &arm.pattern {
+                out.push(text(" "));
+                out.push(self.pattern(p));
+                from = p.span.end;
+            }
+            if let Some(g) = &arm.guard {
+                out.push(text(" if "));
+                out.push(self.expr(g, g.span.end));
+                from = g.span.end;
+            }
+            out.push(text(":"));
+            self.last_end = from;
+            let next = arms.get(i + 1).map_or(limit, |n| n.span.start);
+            let one_line = match arm.body.stmts.as_slice() {
+                [only] => {
+                    let colon = self.find(from, only.span.start, ":");
+                    !self.src[colon..only.span.start].contains('\n')
+                        && !self.has_comment_in(Span {
+                            start: colon,
+                            end: only.span.start,
+                            ..s.span
+                        })
+                }
+                _ => false,
+            };
+            if one_line {
+                out.push(text(" "));
+                out.push(self.stmt(&arm.body.stmts[0], next));
+            } else {
+                self.body(&arm.body, col, next, &mut out);
+            }
         }
         Doc::Concat(out)
     }

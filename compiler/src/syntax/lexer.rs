@@ -43,6 +43,11 @@ pub enum TokenKind {
     /// `for` and `in` are legal inside comprehensions (v1).
     For,
     In,
+    /// `try`, `except`, `raise` and `raises`: typed errors.
+    Try,
+    Except,
+    Raise,
+    Raises,
     /// A Python keyword that Ouro reserves (`while`, `class`, ...). The
     /// parser turns it into a guiding error.
     Reserved(&'static str),
@@ -123,8 +128,8 @@ pub struct LexOutput {
 /// Python keywords that Ouro reserves, plus a few that are Ouro keywords in
 /// later milestones.
 const RESERVED: &[&str] = &[
-    "while", "class", "lambda", "global", "nonlocal", "try", "except", "finally", "raise", "del",
-    "yield", "with", "assert", "break", "continue", "async", "await", "import", "from", "as",
+    "while", "class", "lambda", "global", "nonlocal", "finally", "del", "yield", "with", "assert",
+    "break", "continue", "async", "await", "import", "from", "as",
 ];
 
 fn keyword(word: &str) -> Option<TokenKind> {
@@ -144,6 +149,10 @@ fn keyword(word: &str) -> Option<TokenKind> {
         "None" => TokenKind::None,
         "for" => TokenKind::For,
         "in" => TokenKind::In,
+        "try" => TokenKind::Try,
+        "except" => TokenKind::Except,
+        "raise" => TokenKind::Raise,
+        "raises" => TokenKind::Raises,
         _ => {
             return RESERVED
                 .iter()
@@ -156,8 +165,10 @@ fn keyword(word: &str) -> Option<TokenKind> {
 /// Keywords that can only start a statement or declaration. Seeing one at the
 /// start of a line inside brackets means the bracket was never closed.
 fn starts_statement_only(word: &str) -> bool {
-    matches!(word, "def" | "return" | "pass" | "elif")
-        || RESERVED.contains(&word) && !matches!(word, "await" | "as")
+    matches!(
+        word,
+        "def" | "return" | "pass" | "elif" | "try" | "except" | "raise"
+    ) || RESERVED.contains(&word) && !matches!(word, "await" | "as")
 }
 
 /// Lex a whole file.

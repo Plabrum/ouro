@@ -22,8 +22,8 @@ ouro run examples/maze/main.ouro
   `p in path` works because `Pos` has `Eq`.
 - `T | None` from indexing, turned into defaults with `except:` in small
   helpers (`at`, `line`, `cell`); a generic function (`at[T]`).
-- `Result[Maze, str]` for validation, consumed with `except e:` inside
-  `parse` and with `match` in `solve`.
+- `-> Maze raises MazeError` for validation; errors pass up through `parse`
+  and `solve` handles one with `try`/`except`.
 - List comprehensions (nested `for`, `if`), `chars`, `join`, f-strings.
 - Tail recursion for the BFS loop (`bfs`), the cell claiming (`claim`) and
   the path walk-back (`trace`); `match` on lists (`[]`, `[p, *rest]`, `[p]`)

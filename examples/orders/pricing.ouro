@@ -48,11 +48,11 @@ def first_duplicate(rules: list[PricingRule]) -> str | None:
             return first_duplicate(rest)
 
 
-def build_catalog(rules: list[PricingRule]) -> Result[PricingCatalog, DuplicateRuleId]:
+def build_catalog(rules: list[PricingRule]) -> PricingCatalog raises DuplicateRuleId:
     dup = first_duplicate(rules)
     if dup is not None:
-        return Err(DuplicateRuleId(id=dup))
-    return Ok(PricingCatalog(rules=rules))
+        raise DuplicateRuleId(id=dup)
+    return PricingCatalog(rules=rules)
 
 
 def rule_ids(catalog: PricingCatalog) -> list[str]:

@@ -22,18 +22,20 @@ def approve(inv: Invoice, day: int) -> Invoice | None:
             return None
 
 
-def pay(inv: Invoice, day: int, reference: str) -> Result[Invoice, str]:
+record PayError:
+    message: str
+
+
+def pay(inv: Invoice, day: int, reference: str) -> Invoice raises PayError:
     match inv.state:
         case Draft:
-            return Err("not approved yet")
+            raise PayError(message="not approved yet")
         case Approved(on):
             if day < on:
-                return Err("paid before approval")
-            return Ok(
-                replace(inv, state=InvoiceState.Paid(on=day, reference=reference)),
-            )
+                raise PayError(message="paid before approval")
+            return replace(inv, state=InvoiceState.Paid(on=day, reference=reference))
         case Paid(_, ref):
-            return Err("already paid with " + ref)
+            raise PayError(message="already paid with " + ref)
 
 
 def status(inv: Invoice) -> str:
@@ -54,12 +56,12 @@ def main() -> None:
         return
     print(status(approved))
     paid = pay(approved, 5, "wire-9") except err:
-        print("cannot pay: " + err)
+        print("cannot pay: " + err.message)
         return
     print(status(paid))
     if approve(paid, 6) is None:
         print("a paid invoice can't be approved")
     early = pay(draft, 5, "x") except err:
-        print("cannot pay: " + err)
+        print("cannot pay: " + err.message)
         return
     print(status(early))

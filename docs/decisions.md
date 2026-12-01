@@ -18,7 +18,7 @@ open to revisiting later".
 **Decided**
 
 - **Strong static type checking, with almost no runtime failures.** If an
-  operation can fail, the type system should say so (`T | None`, `Result`), or
+  operation can fail, the type system should say so (`T | None`, `raises`), or
   the compiler should reject the program. Prefer designs that fail at compile
   time over ones that assume success and throw at runtime. For example,
   universal structural equality was ruled out because it crashes at runtime on
@@ -74,7 +74,7 @@ open to revisiting later".
   each bind the same name.
 - **Explicit discard.** A call whose result is not `None` cannot be used
   silently as a statement. Write `_ = f()` to discard the result. This matters
-  most for `Result`, where a dropped error would be a silent failure.
+  most for a call that can raise, where a dropped value hides what failed.
 
 **Proposed**
 
@@ -167,8 +167,7 @@ open to revisiting later".
 - `/` is float-only and `//` is int-only. `//` and `%` follow Python's floor
   semantics.
 - Data-dependent lookups return `T | None`: `xs[i]`, `d[k]`, `max`, `min`,
-  `first` on lists that may be empty, and parsing such as `int("...")` (or
-  `Result` for parsing).
+  `first` on lists that may be empty, and parsing such as `int("...")`.
 - `int ** negative` traps, because it is a bug rather than a data case.
 
 ## Dates
@@ -241,7 +240,7 @@ open to revisiting later".
 - Function calls follow Python's rules: positional and keyword arguments.
 - Record constructors and record patterns require named fields (see Records).
 - Variant payloads follow Python's call rules, positional or named, in both
-  construction and patterns: `Ok(value)`, `Shape.Rect(width=2.0, height=3.0)`,
+  construction and patterns: `Move(dx, dy)`, `Shape.Rect(width=2.0, height=3.0)`,
   `case Rect(w, h):`.
 - **The dot call:**
   - A record method receives the record as `self`: `inv.total()` and
@@ -274,7 +273,7 @@ open to revisiting later".
 - Generated equality depends on the fields supporting equality (see Equality).
 - The default codec covers stored fields only. An API that needs a computed
   value puts it on a response record explicitly.
-- Invariants start with smart constructors that return `Result`. When a module
+- Invariants start with smart constructors that `raise` an error type. When a module
   keeps raw construction private, `replace` and generated decoders must
   respect that boundary too.
 - Visibility is a keyword. Names are public by default, and `private` hides a
@@ -318,7 +317,7 @@ approved = replace(draft, state=InvoiceState.Approved(on=feb_14))
 - Payload fields are named, like record fields.
 - In expressions, constructors are always qualified:
   `Account.SUPPLIES_EXPENSE`, `Shape.Circle(radius=2.0)`. The only
-  exceptions are `Ok`, `Err`, and `None`, which are in scope everywhere.
+  exception is `None`, which is in scope everywhere.
 
 ```python
 enum Account:
@@ -329,10 +328,6 @@ enum Shape:
     Circle(radius: float)
     Rect(width: float, height: float)
     Empty
-
-enum Result[T, E]:          # stdlib, written in Ouro
-    Ok(value: T)
-    Err(error: E)
 ```
 
 - Patterns follow OCaml, using Python's `match`/`case` syntax:
@@ -369,27 +364,73 @@ enum Account(str):
 
 ## Errors
 
-**Decided**
+**Decided** (revised 2026-11-30, OURO-1; the full spec is
+`control/tasks/OURO-1-spec.md`)
 
-- Fallible operations return a typed `Result[T, E]`, and errors propagate
-  explicitly.
-- `match` on a `Result` is always available.
-- The `except` binding is the first shorthand. It evaluates the expression once
-  and binds the success value on `Ok`. On `Err`, it binds the error and runs
-  the block, which must exit the function.
+Ouro has Python's `raise`, `try` and `except`, over typed errors. The guiding
+rule: push the complexity into the compiler, not the user. `Result`, `Ok`,
+`Err` and `?` don't exist.
 
-```python
-order = orders.get(input.order_id) except e:
-    return Err(to_approve_error(e, input.order_id))
-```
-
-- `?` is deferred. Revisit it once an action with two or three fallible calls
-  exists to compare against.
-
-**Proposed**
-
-- `except` also applies to `T | None`, with no error to bind:
-  `order = find(id) except: return Err(ApproveError.UnknownOrder(id))`.
+- **Error types.** An error is a value of a user-declared, non-generic `record`
+  or `enum`. Not `str`, `int`, an optional, a tuple, a list, a newtype, a
+  contract or a generic type (`Problem[int]`: "error types can't take type
+  parameters yet"). A type alias that names an allowed type is fine. Errors
+  are otherwise ordinary data.
+- **`raises`.** `def f(...) -> T raises E1 | E2:` follows the return type and is
+  a set of nominal types. A `def` without `raises` can't fail. Allowed on
+  functions, methods and hooks; not on a `property` (use a method) and not on
+  `main`. Duplicates are an error. The set is **exact**: every listed type must
+  be able to escape the body, or the compiler says so. Exempt: contract hooks
+  (required and default) and posting hooks that omit their signature (they
+  inherit the contract's set). Nothing is inferred anywhere: there are no
+  function values yet, and when they arrive their types will carry `raises`.
+- **Contracts.** An implementation hook may raise a subset of its contract
+  hook's `raises`. A call through a contract value uses the contract's set; a
+  direct `X.hook(...)` call uses the implementation's own. Later (OURO-4):
+  contract hooks with their own error type, and generic error types.
+- **`raise`.** `raise e` is a statement that leaves the function. A bare
+  `raise` inside an `except` block raises the error being handled again.
+  `raise ... from` is rejected: put the cause in a field of the error. Success
+  returns plainly (`return x`).
+- **Propagation, with no marker at call sites.** A call to a function that can
+  raise passes its errors up on its own, anywhere an expression can go
+  (arguments, f-strings, conditional arms, `and`/`or`, `match` subjects,
+  comprehensions). An error that would leave a function without being declared
+  is reported at the call or `raise` that causes it. Top-level values can't
+  call something that raises. Editors will highlight failing calls (OURO-3).
+- **`try`/`except`.** `try:` with one or more `except <pattern> [if guard]:`
+  clauses; no `else` and no `finally` (errors return early instead of
+  unwinding, so there is nothing to clean up). Patterns are resolved against
+  the error types that can reach the `try`: `_` or a bare `except:`; a
+  lowercase name when exactly one type is left; a type name (`except E:`, new
+  for enums); a case of exactly one enum (`except NotFound(id=i):`); a record
+  pattern; `|` alternatives, which may span types; `as`, nested patterns and
+  guards. Coverage is computed per type with the same machinery as `match`:
+  a fully covered type stops at the `try`, any other type passes up whole and
+  must be declared further out. A clause that can never run, a pattern for an
+  error the body can't raise, and a `try` that can't raise are errors. Errors
+  raised in a handler go outward, not to sibling clauses. Bindings are
+  block-scoped, as in `if`.
+- **One-line `x = expr except ...:`.** On a call that can raise it handles every
+  error of the whole expression (`except:` ignores it, `except e:` needs
+  exactly one error type); errors take precedence, so a raising `-> T | None`
+  keeps its optional and `None` is handled by a second `except:`. On a
+  `T | None` that can't raise it unwraps, as before. The block must leave the
+  function with a `return` or a `raise`. The conversion idiom:
+  `n = parse_int(s) except: raise ConfigError.NotANumber(s)`.
+- **`main` can't raise.** A `raises` clause on `main` is an error, and so is a
+  failing call or `raise` that would escape it. Runtime traps (overflow,
+  division by zero, stack, memory) are unchanged and exit with status 101.
+- **Lowering.** Early returns, no unwinding. One crate-level enum has a
+  variant per error type; a function that can raise returns
+  `Result<T, __Raised>`, so subset relations need no conversions. Failing
+  calls become a `match` that returns or breaks out of the enclosing labeled
+  block (a `try` body or a one-line `except`); comprehensions that contain a
+  failing call are lowered as loops. A self call inside a `try` body of a
+  function that can raise is an ordinary call, so the `try` still sees its
+  errors; fallible tail recursion elsewhere still runs in constant stack.
+- Outcomes you want to keep as data (rather than raise) go in your own enum or
+  record.
 
 ## Contracts and implementations
 
@@ -475,8 +516,8 @@ rules = PostingCatalog(descriptors=[InvoiceRecognition.descriptor, InvoiceTax.de
 **Proposed**
 
 - `id` must be a string literal, so it stays stable and searchable.
-- Building a catalog returns `Result[PostingCatalog[Invoice], DuplicateRuleId]`,
-  so a duplicate is a typed failure, not a trap.
+- Building a catalog raises `DuplicateRuleId` (`-> PostingCatalog[Invoice]
+  raises DuplicateRuleId`), so a duplicate is a typed failure, not a trap.
 
 ## Modules and files
 
@@ -528,7 +569,8 @@ simplest answer that fits the core thesis. Each is cheap to change.
   "conversion is explicit"); records aren't printable.
 - **`Date` and `Ord` on scalars:** `Date` implements `Ord`; `< <= > >=` work
   on `int`, `float`, `str`, and `Date` (settled before the night began).
-- **Catalog build** returns `Result[PostingCatalog[S], DuplicateRuleId]`
+- **Catalog build** raises `DuplicateRuleId` (`-> PostingCatalog[S] raises
+  DuplicateRuleId`)
   (settled before the night began).
 - **Float division by zero** follows IEEE (`1.0 / 0.0` is `inf`, `0.0 / 0.0`
   is `nan`) instead of trapping, since `float` is a 64-bit IEEE float and only

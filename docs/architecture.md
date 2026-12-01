@@ -179,8 +179,9 @@ form needs no new parser rule.
 | atom | literal, name, `( )`, `[ ]` list or comprehension, f-string |
 
 **Statements:** binding (`x = e`, `x: T = e`), `return`, `if`/`elif`/`else`,
-`match`/`case`, an expression statement (calls only), `pass`, and the
-`except` binding (`x = e except err: block`).
+`match`/`case`, `raise`, `try`/`except`, an expression statement (calls only),
+`pass`, and the `except` binding (`x = e except err: block`). A `def` header
+can end with `raises E1 | E2` after its return type.
 
 **Patterns** are parsed with their own small grammar:
 - a literal, `None`, `_`, or a lowercase binding;
@@ -206,7 +207,7 @@ names happens later.
   - capitalized pattern names must resolve to a constructor of the
     scrutinee's type. That check is finished in `check`, because it needs the
     scrutinee's type.
-- Built-in names (`print`, `len`, `sum`, `replace`, `Ok`, `Err`, `None`,
+- Built-in names (`print`, `len`, `sum`, `replace`, `None`,
   `Eq`, `Ord`, `Hash`, `list`, `tuple`, `Date`) live in an implicit prelude
   module.
 - The no-shadowing check runs here: a new binding may not reuse any visible
@@ -320,8 +321,9 @@ generated `unwrap` can never fail.
 | Surface form | Core IR |
 |---|---|
 | `elif` chains | nested `If` |
-| `x = e except err: block` | `Let x = Match e { Ok(v) => v, Err(err) => block }`, where the block is checked to diverge |
-| `x = e except: block` on `T \| None` | the same, with `Some(v)` and `None` arms |
+| `x = e except err: block` on a call that can raise | `Let x = <e with errors caught> ...`, a labeled block whose `Err` runs the block, which is checked to diverge |
+| `x = e except: block` on `T \| None` | `Let x = Match e { Some(v) => v, None => block }`, where the block is checked to diverge |
+| `try: ... except ...:` | a labeled block that evaluates to `Err(error)`, then a `match`-style dispatch over the clauses (see Errors lowering) |
 | list comprehension | `Comprehension { clauses: [For \| If], map }`, a single IR node so codegen can emit an iterator chain. Several `for` clauses become `flat_map` |
 | `xs + ys` on lists | `ListConcat` |
 | `return f(...)` where `f` is the current function | `TailCall(args)` |
@@ -330,6 +332,39 @@ generated `unwrap` can never fail.
 | `replace(r, f=v)` | a `RecordUpdate` node. Resolution has already rejected private fields at this point |
 
 ## Lowering to Rust
+
+### Errors lowering
+
+Errors are early returns; nothing unwinds. The checker records every error
+type used in a `raises` clause or a `raise` (`Typed::error_types`). Codegen
+emits one crate-level enum `__Raised` with a variant per error type, and every
+function that can raise returns `Result<T, __Raised>` (functions that can't
+are unchanged). Because all of them share one error type, "implementation
+raises a subset of its contract hook" and "callee raises a subset of the
+caller" need no conversions.
+
+- A failing call is `match call { Ok(v) => v, Err(e) => <propagate> }`, an
+  expression, so it works in any expression position. *Propagate* is
+  `return Err(e)` at the function boundary, or `break 'label Err(e)` out of the
+  innermost labeled block of an enclosing `try` body or one-line `except`.
+- `raise v` wraps `v` in its variant and propagates; a bare `raise` propagates
+  the error the handler caught.
+- `try` is `let r = 'try: { body; Ok(()) };` followed by
+  `if let Err(c) = r { 'h: { ... } }`. The handler tests each clause in turn,
+  by error type and then the same pattern code `match` uses, and breaks out of
+  `'h` after the clause body; if no clause matches, the error is propagated.
+  Handler bodies are generated after the `try` target is popped, so their own
+  failures go to the enclosing target.
+- Labeled `break` can't cross a closure, so a comprehension that contains a
+  failing call is lowered as nested `for` loops instead of an iterator chain.
+- A contract value's hook field has type `fn(..) -> Result<R, __Raised>` when
+  the contract's hook raises. An implementation that can't raise gets an
+  adapter closure that wraps its result in `Ok`.
+- Tail calls: a self call inside a `try` body of a function that can raise is
+  an ordinary call (the `try` must still see its errors); elsewhere a self call
+  in `return` position is still a jump.
+- Runtime traps are separate: `__Raised` never reaches `run_main`, because
+  `main` can't raise.
 
 ### Values
 
@@ -583,5 +618,5 @@ These are the ones that remain:
 
 1. **`Date` ordering.** Milestone 4's closed-period policy needs `Ord` on
    `Date`.
-2. **What happens when a catalog is built with a duplicate rule ID:** a
-   `Result` the caller handles, or a crash at startup.
+2. **What happens when a catalog is built with a duplicate rule ID:** settled:
+   the builder raises `DuplicateRuleId`, which the caller handles.

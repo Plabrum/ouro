@@ -68,6 +68,7 @@
 
 (_ type: (none) @type.builtin)
 (function_definition return_type: (none) @type.builtin)
+(function_signature return_type: (none) @type.builtin)
 (property_definition return_type: (none) @type.builtin)
 (newtype_definition value: (none) @type.builtin)
 (type_alias value: (none) @type.builtin)
@@ -112,6 +113,8 @@
 (list_pattern (identifier) @constructor (#lua-match? @constructor "^[A-Z]"))
 (parenthesized_pattern (identifier) @constructor (#lua-match? @constructor "^[A-Z]"))
 (case_clause pattern: (as_pattern alias: (identifier) @variable))
+(except_arm pattern: (identifier) @constructor (#lua-match? @constructor "^[A-Z]"))
+(except_arm pattern: (as_pattern alias: (identifier) @variable))
 (rest_pattern name: (identifier) @variable)
 (negative_pattern "-" @operator)
 (rest_pattern "*" @operator)
@@ -164,7 +167,7 @@
 "return" @keyword.return
 ["if" "elif" "else" "match" "case"] @keyword.conditional
 (guard "if" @keyword.conditional)
-"except" @keyword.exception
+["try" "except" "raise" "raises"] @keyword.exception
 "as" @keyword
 (conditional_expression ["if" "else"] @keyword.conditional.ternary)
 (pass_statement) @keyword

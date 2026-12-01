@@ -105,12 +105,12 @@ def main() -> None:
     # The app builds its catalog explicitly. Importing the rule registered
     # nothing; a duplicate id is an error here, where the catalog is built.
     twice = [InvoiceRecognition.descriptor, InvoiceRecognition.descriptor]
-    match build_catalog(twice):
-        case Ok(_):
-            print("duplicate rule id was not detected")
-            return
-        case Err(dup):
-            print(f"catalog with a repeated rule: error, duplicate rule id {dup.id}")
+    try:
+        _ = build_catalog(twice)
+        print("duplicate rule id was not detected")
+        return
+    except dup:
+        print(f"catalog with a repeated rule: error, duplicate rule id {dup.id}")
     catalog = build_catalog([InvoiceRecognition.descriptor]) except err:
         print(f"duplicate rule id {err.id}")
         return

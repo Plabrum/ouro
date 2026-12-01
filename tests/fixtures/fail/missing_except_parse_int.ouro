@@ -1,16 +1,19 @@
 # Forgetting `except:` on `parse_int` leaves an `int | None` in `score`.
 
 
-def parse_score(text: str) -> Result[int, str]:
+record ScoreError:
+    message: str
+
+
+def parse_score(text: str) -> int raises ScoreError:
     score = parse_int(strip(text))
     if score < 0 or score > 100:
-        return Err("out of range")
-    return Ok(score)
+        raise ScoreError(message="out of range")
+    return score
 
 
 def main() -> None:
-    match parse_score("42"):
-        case Ok(value):
-            print(value)
-        case Err(message):
-            print(message)
+    try:
+        print(parse_score("42"))
+    except ScoreError(message=message):
+        print(message)

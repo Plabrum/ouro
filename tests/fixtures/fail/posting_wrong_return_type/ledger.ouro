@@ -53,11 +53,11 @@ def first_duplicate[S](descriptors: list[PostingDescriptor[S]]) -> str | None:
 
 def build_catalog[S](
     descriptors: list[PostingDescriptor[S]],
-) -> Result[PostingCatalog[S], DuplicateRuleId]:
+) -> PostingCatalog[S] raises DuplicateRuleId:
     dup = first_duplicate(descriptors)
     if dup is not None:
-        return Err(DuplicateRuleId(id=dup))
-    return Ok(PostingCatalog(descriptors=descriptors))
+        raise DuplicateRuleId(id=dup)
+    return PostingCatalog(descriptors=descriptors)
 
 
 def rule_ids[S](catalog: PostingCatalog[S]) -> list[str]:

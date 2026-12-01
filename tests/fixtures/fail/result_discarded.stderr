@@ -1,9 +1,0 @@
-error: the result of this call is not used
-   --> tests/fixtures/fail/result_discarded.ouro:12:5
-    |
- 12 |     parse("1")
-    |     ^^^^^^^^^^ this is `Result[int, str]`
-    |
-    = note: write `_ = parse("1")` to discard it explicitly
-    = note: a `Result` may be an `Err`: handle it with `match` or `except`
-

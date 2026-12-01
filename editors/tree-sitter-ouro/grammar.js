@@ -149,8 +149,12 @@ module.exports = grammar({
       field('parameters', $.parameters),
       '->',
       field('return_type', $._type),
+      optional(field('raises', $.raises_clause)),
       $._newline,
     ),
+
+    /** `raises E1 | E2` after a return type. */
+    raises_clause: $ => seq('raises', field('types', $._type)),
 
     /** `module Name implements Contract[T]:` + constants and hooks. */
     module_definition: $ => seq(
@@ -185,6 +189,7 @@ module.exports = grammar({
       optional(field('type_parameters', $.type_parameters)),
       field('parameters', $.parameters),
       optional(seq('->', field('return_type', $._type))),
+      optional(field('raises', $.raises_clause)),
       ':',
       field('body', $.block),
     ),
@@ -325,6 +330,7 @@ module.exports = grammar({
       choice(
         $.binding,
         $.return_statement,
+        $.raise_statement,
         $.pass_statement,
         $.expression_statement,
       ),
@@ -334,6 +340,7 @@ module.exports = grammar({
     _compound_statement: $ => choice(
       $.if_statement,
       $.match_statement,
+      $.try_statement,
       $.except_binding,
     ),
 
@@ -368,6 +375,29 @@ module.exports = grammar({
     ),
 
     return_statement: $ => seq('return', optional(field('value', $.expression))),
+
+    /** `raise error`, or a bare `raise` to re-raise the error being handled. */
+    raise_statement: $ => seq('raise', optional(field('value', $.expression))),
+
+    /** `try:` block and one or more `except` arms. */
+    try_statement: $ => seq(
+      'try',
+      ':',
+      field('body', $.block),
+      repeat1(field('handler', $.except_arm)),
+    ),
+
+    /** `except [pattern [if guard]]:` + block, or one statement on the line. */
+    except_arm: $ => seq(
+      'except',
+      optional(field('pattern', $._pattern)),
+      optional(field('guard', $.guard)),
+      ':',
+      choice(
+        field('body', $.block),
+        field('body', $._simple_statement),
+      ),
+    ),
 
     pass_statement: _ => 'pass',
 

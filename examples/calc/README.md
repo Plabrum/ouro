@@ -20,9 +20,9 @@ ouro run examples/calc/main.ouro
 - **`match` exhaustiveness**: `symbol`, `apply` and `show` match every `Op`
   and `Expr` case with no wildcard; adding an operator would fail to compile
   until each is updated.
-- **`Result` and `except`**: `eval(expr, env) -> Result[int, EvalError]`.
-  Each failing sub-evaluation propagates with `x = eval(...) except err:
-  return Err(err)`.
+- **`raises` and `try`/`except`**: `eval(expr, env) -> int raises EvalError`.
+  Each failing sub-evaluation propagates on its own, with no code at the
+  call; `show_eval` turns the error into text with `try`/`except`.
 - **`checked_*`** for overflow, with `None` mapped to `EvalError.Overflow`;
   division by zero is checked first so it is reported as its own error.
 - **Tail calls**: `eval` of a `let` ends in `return eval(body, ...)`, and
@@ -36,8 +36,8 @@ ouro run examples/calc/main.ouro
   trees are built in code and the program prints them instead of parsing
   them.
 - **Turning `None` into an error** (request 018). Every `checked_*` call is
-  three lines (`x = checked_op(a, b) except: return Err(Overflow)` then
-  `return Ok(x)`).
+  three lines (`x = checked_op(a, b) except: raise EvalError.Overflow` then
+  `return x`).
 - **Qualified constructors** (request 019): `Expr.Bin(Op.Add, ...)` is noisy
   to build, so `num`, `var` and `bin` wrap them. Patterns read well.
 - **`sum` as a variable name** is rejected as a built-in (request 020).

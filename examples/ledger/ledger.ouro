@@ -93,11 +93,11 @@ def first_duplicate[S](descriptors: list[PostingDescriptor[S]]) -> str | None:
 
 def build_catalog[S](
     descriptors: list[PostingDescriptor[S]],
-) -> Result[PostingCatalog[S], DuplicateRuleId]:
+) -> PostingCatalog[S] raises DuplicateRuleId:
     dup = first_duplicate(descriptors)
     if dup is not None:
-        return Err(DuplicateRuleId(id=dup))
-    return Ok(PostingCatalog(descriptors=descriptors))
+        raise DuplicateRuleId(id=dup)
+    return PostingCatalog(descriptors=descriptors)
 
 
 def rule_ids[S](catalog: PostingCatalog[S]) -> list[str]:
@@ -174,21 +174,17 @@ def total_cents(ledger: Ledger) -> int:
 # The engine does not trust rule output: each entry needs positive cents and
 # two different accounts. Every entry has exactly one debit and one credit of
 # the same amount, so valid entries are balanced.
-def validate(rule_id: str, entries: list[Entry]) -> Result[list[Entry], InvalidEntry]:
+def validate(rule_id: str, entries: list[Entry]) -> list[Entry] raises InvalidEntry:
     bad = [e for e in entries if e.cents <= 0 or e.debit == e.credit]
     match bad:
         case []:
-            return Ok(entries)
+            return entries
         case [first, *_]:
             if first.cents <= 0:
-                return Err(
-                    InvalidEntry(rule_id=rule_id, reason="cents must be positive"),
-                )
-            return Err(
-                InvalidEntry(
-                    rule_id=rule_id,
-                    reason="debit and credit are the same account",
-                ),
+                raise InvalidEntry(rule_id=rule_id, reason="cents must be positive")
+            raise InvalidEntry(
+                rule_id=rule_id,
+                reason="debit and credit are the same account",
             )
 
 
@@ -264,17 +260,16 @@ def diff[Source](
     rule: PostingRule[Source],
     source: Source,
     ledger: Ledger,
-) -> Result[PostingDiff, InvalidEntry]:
+) -> PostingDiff raises InvalidEntry:
     prior = effective_entries(ledger, rule.id, rule.lookup_key(source))
-    desired = validate(rule.id, rule.entries(source)) except err:
-        return Err(err)
+    desired = validate(rule.id, rule.entries(source))
     slots = distinct_slots(desired + prior, [])
     deltas = [
         adjustment(s, net(desired, s) - net(prior, s))
         for s in slots
         if net(desired, s) != net(prior, s)
     ]
-    return Ok(PostingDiff(adjustments=deltas))
+    return PostingDiff(adjustments=deltas)
 
 
 # --- Commit ------------------------------------------------------------
@@ -310,7 +305,7 @@ def post[S](
     ledger: Ledger,
     source: S,
     posting_date: Date,
-) -> Result[Ledger, InvalidEntry]:
+) -> Ledger raises InvalidEntry:
     return post_rules(catalog.descriptors, ledger, source, posting_date)
 
 
@@ -319,13 +314,12 @@ def post_rules[S](
     ledger: Ledger,
     source: S,
     posting_date: Date,
-) -> Result[Ledger, InvalidEntry]:
+) -> Ledger raises InvalidEntry:
     match descriptors:
         case []:
-            return Ok(ledger)
+            return ledger
         case [first, *rest]:
-            change = diff(first.rule, source, ledger) except err:
-                return Err(err)
+            change = diff(first.rule, source, ledger)
             key = first.rule.lookup_key(source)
             next = commit(ledger, first.id, key, change, posting_date)
             return post_rules(rest, next, source, posting_date)

@@ -43,25 +43,29 @@ record Tally:
     products: list[Total]
 
 
-def parse_sale(line: str) -> Result[Sale, str]:
+record SaleError:
+    message: str
+
+
+def parse_sale(line: str) -> Sale raises SaleError:
     match split(line, ","):
         case [region, product, units_text, price_text]:
             units = parse_int(strip(units_text)) except:
-                return Err(f"units is not a whole number: '{units_text}'")
+                raise SaleError(message=f"units is not a whole number: '{units_text}'")
             unit_cents = parse_int(strip(price_text)) except:
-                return Err(f"unit_cents is not a whole number: '{price_text}'")
+                raise SaleError(
+                    message=f"unit_cents is not a whole number: '{price_text}'",
+                )
             if units < 0 or unit_cents < 0:
-                return Err("units and unit_cents can't be negative")
-            return Ok(
-                Sale(
-                    region=region,
-                    product=product,
-                    units=units,
-                    unit_cents=unit_cents,
-                ),
+                raise SaleError(message="units and unit_cents can't be negative")
+            return Sale(
+                region=region,
+                product=product,
+                units=units,
+                unit_cents=unit_cents,
             )
         case fields:
-            return Err(f"expected 4 fields, found {len(fields)}")
+            raise SaleError(message=f"expected 4 fields, found {len(fields)}")
 
 
 # Parses every non-blank line, printing the bad ones with their line number
@@ -73,12 +77,10 @@ def parse_all(lines: list[str], number: int, sales: list[Sale]) -> list[Sale]:
         case [line, *rest]:
             if line == "":
                 return parse_all(rest, number + 1, sales)
-            match parse_sale(line):
-                case Ok(sale):
-                    return parse_all(rest, number + 1, sales + [sale])
-                case Err(message):
-                    print(f"line {number}: skipped, {message}")
-                    return parse_all(rest, number + 1, sales)
+            sale = parse_sale(line) except error:
+                print(f"line {number}: skipped, {error.message}")
+                return parse_all(rest, number + 1, sales)
+            return parse_all(rest, number + 1, sales + [sale])
 
 
 # Adds to the total called `name`, keeping the list sorted by name: there is

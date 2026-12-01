@@ -26,7 +26,7 @@ pub fn set_qualified_names(names: HashMap<DefId, Arc<str>>) {
 
 /// A type declaration (record, newtype, alias; later enum and contract):
 /// an index into the resolver's type table.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct DefId(pub u32);
 
 /// A generic parameter of a function or type declaration; ids are unique

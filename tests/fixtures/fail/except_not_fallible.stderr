@@ -1,8 +1,8 @@
-error: `except` needs a `Result` or a `T | None`, but this is `int`
-  --> tests/fixtures/fail/except_not_fallible.ouro:5:9
+error: `except` needs a call that can raise or a `T | None`, but this is `int`
+  --> tests/fixtures/fail/except_not_fallible.ouro:6:9
    |
- 5 |     x = n + 1 except:
+ 6 |     x = n + 1 except:
    |         ^^^^^ this is `int`, which can't fail
    |
-   = note: `except` unwraps the success value of a `Result[T, E]` or a `T | None` and runs its block otherwise
+   = note: `except` handles the errors of a call that can raise, or the `None` of a `T | None`
 

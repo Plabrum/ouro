@@ -1,6 +1,6 @@
 # An evaluator for arithmetic expressions with variables and `let` bindings.
-# Syntax trees are built in code; `eval` returns a `Result`, and overflow and
-# division by zero are errors, not traps.
+# Syntax trees are built in code; `eval` raises an `EvalError`, and overflow
+# and division by zero are errors, not traps.
 
 
 enum Op:
@@ -66,70 +66,65 @@ def describe(err: EvalError) -> str:
             return "overflow"
 
 
-def apply(op: Op, a: int, b: int) -> Result[int, EvalError]:
+def apply(op: Op, a: int, b: int) -> int raises EvalError:
     match op:
         case Add:
             total = checked_add(a, b) except:
-                return Err(EvalError.Overflow)
-            return Ok(total)
+                raise EvalError.Overflow
+            return total
         case Sub:
             diff = checked_sub(a, b) except:
-                return Err(EvalError.Overflow)
-            return Ok(diff)
+                raise EvalError.Overflow
+            return diff
         case Mul:
             product = checked_mul(a, b) except:
-                return Err(EvalError.Overflow)
-            return Ok(product)
+                raise EvalError.Overflow
+            return product
         case Div:
             if b == 0:
-                return Err(EvalError.DivisionByZero)
+                raise EvalError.DivisionByZero
             quotient = checked_div(a, b) except:
-                return Err(EvalError.Overflow)
-            return Ok(quotient)
+                raise EvalError.Overflow
+            return quotient
 
 
-def lookup(env: Env, name: str) -> Result[int, EvalError]:
+def lookup(env: Env, name: str) -> int raises EvalError:
     match env:
         case Empty:
-            return Err(EvalError.UnknownVariable(name))
+            raise EvalError.UnknownVariable(name)
         case Bind(bound, value, rest):
             if bound == name:
-                return Ok(value)
+                return value
             return lookup(rest, name)
 
 
-def eval(expr: Expr, env: Env) -> Result[int, EvalError]:
+def eval(expr: Expr, env: Env) -> int raises EvalError:
     match expr:
         case Num(value):
-            return Ok(value)
+            return value
         case Var(name):
             return lookup(env, name)
         case Neg(inner):
-            v = eval(inner, env) except err:
-                return Err(err)
+            v = eval(inner, env)
             return apply(Op.Sub, 0, v)
         case Bin(op, left, right):
-            a = eval(left, env) except err:
-                return Err(err)
-            b = eval(right, env) except err:
-                return Err(err)
+            a = eval(left, env)
+            b = eval(right, env)
             return apply(op, a, b)
         case Let(name, value, body):
-            v = eval(value, env) except err:
-                return Err(err)
+            v = eval(value, env)
             return eval(body, Env.Bind(name, v, env))
 
 
-def show_result(r: Result[int, EvalError]) -> str:
-    match r:
-        case Ok(value):
-            return f"= {value}"
-        case Err(err):
-            return "error: " + describe(err)
+def show_eval(expr: Expr) -> str:
+    try:
+        return f"= {eval(expr, Env.Empty)}"
+    except err:
+        return "error: " + describe(err)
 
 
 def run(expr: Expr) -> None:
-    print(f"{show(expr)}  {show_result(eval(expr, Env.Empty))}")
+    print(f"{show(expr)}  {show_eval(expr)}")
 
 
 def num(n: int) -> Expr:
@@ -191,17 +186,13 @@ def main() -> None:
 
     # Deep trees: `eval` follows the body of a `let` with a tail call, so
     # 100,000 nested bindings don't grow the stack.
-    print(
-        f"100000 increments from 0: {show_result(eval(counter(0, 100000), Env.Empty))}",
-    )
+    print(f"100000 increments from 0: {show_eval(counter(0, 100000))}")
     print(
         "100000 increments from max - 100000: "
-        + show_result(eval(counter(9223372036854775807 - 100000, 100000), Env.Empty)),
+        + show_eval(counter(9223372036854775807 - 100000, 100000)),
     )
     print(
         "100000 increments from max - 99999: "
-        + show_result(eval(counter(9223372036854775807 - 99999, 100000), Env.Empty)),
+        + show_eval(counter(9223372036854775807 - 99999, 100000)),
     )
-    print(
-        f"left-nested sum, depth 10000: {show_result(eval(left_sum(10000, num(0)), Env.Empty))}",
-    )
+    print(f"left-nested sum, depth 10000: {show_eval(left_sum(10000, num(0)))}")

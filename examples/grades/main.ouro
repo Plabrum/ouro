@@ -48,26 +48,23 @@ def describe(error: ParseError) -> str:
             return f"score {score} is not between 0 and 100"
 
 
-def parse_score(text: str) -> Result[int, ParseError]:
+def parse_score(text: str) -> int raises ParseError:
     score = parse_int(strip(text)) except:
-        return Err(ParseError.NotANumber(text=text))
+        raise ParseError.NotANumber(text=text)
     if score < 0 or score > 100:
-        return Err(ParseError.OutOfRange(score=score))
-    return Ok(score)
+        raise ParseError.OutOfRange(score=score)
+    return score
 
 
-def parse_student(line: str) -> Result[Student, ParseError]:
+def parse_student(line: str) -> Student raises ParseError:
     match split(line, ","):
         case [name, a, b, c]:
-            first = parse_score(a) except e:
-                return Err(e)
-            second = parse_score(b) except e:
-                return Err(e)
-            third = parse_score(c) except e:
-                return Err(e)
-            return Ok(Student(name=name, total=first + second + third))
+            first = parse_score(a)
+            second = parse_score(b)
+            third = parse_score(c)
+            return Student(name=name, total=first + second + third)
         case fields:
-            return Err(ParseError.WrongFieldCount(found=len(fields)))
+            raise ParseError.WrongFieldCount(found=len(fields))
 
 
 # Parses every line, printing the bad ones and returning the good ones.
@@ -76,12 +73,10 @@ def parse_all(lines: list[str], students: list[Student]) -> list[Student]:
         case []:
             return students
         case [line, *rest]:
-            match parse_student(line):
-                case Ok(student):
-                    return parse_all(rest, students + [student])
-                case Err(error):
-                    print(f"  {line:<18}{describe(error)}")
-                    return parse_all(rest, students)
+            student = parse_student(line) except error:
+                print(f"  {line:<18}{describe(error)}")
+                return parse_all(rest, students)
+            return parse_all(rest, students + [student])
 
 
 def average(s: Student) -> float:

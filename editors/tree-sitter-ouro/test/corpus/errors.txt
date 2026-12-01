@@ -1,0 +1,102 @@
+================================================================================
+Raises clause, raise and bare raise
+================================================================================
+
+def f(s: str) -> int | None raises ParseError | Other:
+    raise ParseError(s)
+
+def g() -> None raises Other:
+    raise
+
+--------------------------------------------------------------------------------
+
+(module
+  (function_definition
+    name: (identifier)
+    parameters: (parameters
+      (parameter
+        name: (identifier)
+        type: (type_identifier)))
+    return_type: (union_type
+      (type_identifier)
+      (none))
+    raises: (raises_clause
+      types: (union_type
+        (type_identifier)
+        (type_identifier)))
+    body: (block
+      (raise_statement
+        value: (call
+          function: (identifier)
+          arguments: (argument_list
+            (identifier))))))
+  (function_definition
+    name: (identifier)
+    parameters: (parameters)
+    return_type: (none)
+    raises: (raises_clause
+      types: (type_identifier))
+    body: (block
+      (raise_statement))))
+
+================================================================================
+Try with except arms
+================================================================================
+
+def f(s: str) -> int:
+    try:
+        return parse(s)
+    except Missing(id=i) | Duplicate(id=i) if i > 3:
+        return i
+    except Wrapped as e: raise
+    except:
+        return 0
+
+--------------------------------------------------------------------------------
+
+(module
+  (function_definition
+    name: (identifier)
+    parameters: (parameters
+      (parameter
+        name: (identifier)
+        type: (type_identifier)))
+    return_type: (type_identifier)
+    body: (block
+      (try_statement
+        body: (block
+          (return_statement
+            value: (call
+              function: (identifier)
+              arguments: (argument_list
+                (identifier)))))
+        handler: (except_arm
+          pattern: (or_pattern
+            (constructor_pattern
+              name: (identifier)
+              arguments: (pattern_arguments
+                (keyword_pattern
+                  name: (identifier)
+                  pattern: (identifier))))
+            (constructor_pattern
+              name: (identifier)
+              arguments: (pattern_arguments
+                (keyword_pattern
+                  name: (identifier)
+                  pattern: (identifier)))))
+          guard: (guard
+            condition: (comparison_operator
+              left: (identifier)
+              right: (integer)))
+          body: (block
+            (return_statement
+              value: (identifier))))
+        handler: (except_arm
+          pattern: (as_pattern
+            (identifier)
+            alias: (identifier))
+          body: (raise_statement))
+        handler: (except_arm
+          body: (block
+            (return_statement
+              value: (integer))))))))

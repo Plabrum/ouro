@@ -7,6 +7,7 @@ from table import due_before, table, with_priority
 from todo import (
     App,
     Command,
+    CommandError,
     Outcome,
     Task,
     apply_add,
@@ -56,11 +57,11 @@ COMMANDS = [
 ]
 
 
-def run(command: Command, app: App) -> Result[Outcome, str]:
+def run(command: Command, app: App) -> Outcome raises CommandError:
     s = app.state
     match command:
         case Add(due, priority, title):
-            return Ok(apply_add(app, due, priority, title))
+            return apply_add(app, due, priority, title)
         case Done(id):
             return apply_done(app, id)
         case Rename(id, title):
@@ -68,11 +69,11 @@ def run(command: Command, app: App) -> Result[Outcome, str]:
         case Undo:
             return apply_undo(app)
         case ListAll:
-            return Ok(Outcome(app=app, lines=table(s.tasks)))
+            return Outcome(app=app, lines=table(s.tasks))
         case ListDueBefore(date):
-            return Ok(Outcome(app=app, lines=table(due_before(s.tasks, date))))
+            return Outcome(app=app, lines=table(due_before(s.tasks, date)))
         case ListPriority(priority):
-            return Ok(Outcome(app=app, lines=table(with_priority(s.tasks, priority))))
+            return Outcome(app=app, lines=table(with_priority(s.tasks, priority)))
 
 
 def indent(lines: list[str]) -> list[str]:
@@ -82,10 +83,10 @@ def indent(lines: list[str]) -> list[str]:
 def step(n: int, text: str, app: App) -> App:
     print(strip(f"[{n}] {text}"))
     command = parse(text) except e:
-        print(f"    error: command {n}: {e}")
+        print(f"    error: command {n}: {e.message}")
         return app
     outcome = run(command, app) except e:
-        print(f"    error: command {n}: {e}")
+        print(f"    error: command {n}: {e.message}")
         return app
     print(join(indent(outcome.lines), "\n"))
     return outcome.app

@@ -121,6 +121,7 @@ local function unfinished(msg)
     or msg:find('missing `return`', 1, true)
     or msg:find('must leave the function', 1, true)
     or msg:find('is never used', 1, true)
+    or msg:find('but nothing in it raises', 1, true)
 end
 
 local function sorted(diags)

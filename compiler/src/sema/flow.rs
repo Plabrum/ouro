@@ -42,7 +42,7 @@ pub fn stmt_flow(stmt: &Stmt, unknown: &HashSet<Span>) -> Flow {
         return Flow::Unknown;
     }
     match &stmt.kind {
-        StmtKind::Return(_) => Flow::Exits,
+        StmtKind::Return(_) | StmtKind::Raise(_) => Flow::Exits,
         StmtKind::Error => Flow::Unknown,
         StmtKind::If {
             branches,
@@ -92,6 +92,24 @@ pub fn stmt_flow(stmt: &Stmt, unknown: &HashSet<Span>) -> Flow {
                 Flow::Unknown
             }
         }
+        StmtKind::Try { body, arms, .. } => {
+            // Exits when the body and every handler do; no facts flow out.
+            let mut all_exit = true;
+            let mut any_falls = false;
+            let flows = std::iter::once(block_flow(body, unknown))
+                .chain(arms.iter().map(|a| block_flow(&a.body, unknown)));
+            for f in flows {
+                all_exit &= f == Flow::Exits;
+                any_falls |= f == Flow::Falls;
+            }
+            if all_exit {
+                Flow::Exits
+            } else if any_falls {
+                Flow::Falls
+            } else {
+                Flow::Unknown
+            }
+        }
         StmtKind::Let { .. } | StmtKind::Pass | StmtKind::Expr(_) => Flow::Falls,
     }
 }
@@ -129,6 +147,12 @@ pub fn unreachable(src: &str, block: &Block, unknown: &HashSet<Span>, diags: &mu
                     unreachable(src, &arm.body, unknown, diags);
                 }
             }
+            StmtKind::Try { body, arms, .. } => {
+                unreachable(src, body, unknown, diags);
+                for arm in arms {
+                    unreachable(src, &arm.body, unknown, diags);
+                }
+            }
             StmtKind::Let {
                 except: Some(ex), ..
             } => unreachable(src, &ex.block, unknown, diags),
@@ -141,6 +165,8 @@ pub fn unreachable(src: &str, block: &Block, unknown: &HashSet<Span>, diags: &mu
                 }
                 let why = match exiting.kind {
                     StmtKind::Return(_) => "this `return` always leaves the function",
+                    StmtKind::Raise(_) => "this `raise` always leaves the function",
+                    StmtKind::Try { .. } => "every path of this `try` leaves the function",
                     StmtKind::Match { .. } => "every case of this `match` returns",
                     _ => "every branch of this `if` returns",
                 };
@@ -186,6 +212,10 @@ fn falloff(src: &str, block: &Block, unknown: &HashSet<Span>) -> Option<(Span, &
         StmtKind::Match { arms, .. } => arms
             .iter()
             .map(|a| &a.body)
+            .find(|b| block_flow(b, unknown) == Flow::Falls)
+            .and_then(|b| falloff(src, b, unknown)),
+        StmtKind::Try { body, arms, .. } => std::iter::once(body)
+            .chain(arms.iter().map(|a| &a.body))
             .find(|b| block_flow(b, unknown) == Flow::Falls)
             .and_then(|b| falloff(src, b, unknown)),
         _ => Some((

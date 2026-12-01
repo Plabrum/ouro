@@ -68,34 +68,34 @@ def describe_error(err: TransitionError) -> str:
             return "already cancelled"
 
 
-def submit(order: Order) -> Result[Order, TransitionError]:
+def submit(order: Order) -> Order raises TransitionError:
     match order.state:
         case Draft:
             if len(order.lines) == 0:
-                return Err(TransitionError.EmptyOrder)
-            return Ok(replace(order, state=OrderState.Submitted))
+                raise TransitionError.EmptyOrder
+            return replace(order, state=OrderState.Submitted)
         case _:
-            return Err(TransitionError.NotDraft)
+            raise TransitionError.NotDraft
 
 
-def ship(order: Order, on: Date) -> Result[Order, TransitionError]:
+def ship(order: Order, on: Date) -> Order raises TransitionError:
     match order.state:
         case Submitted:
-            return Ok(replace(order, state=OrderState.Shipped(on=on)))
+            return replace(order, state=OrderState.Shipped(on=on))
         case Shipped(on=earlier):
-            return Err(TransitionError.AlreadyShipped(on=earlier))
+            raise TransitionError.AlreadyShipped(on=earlier)
         case Cancelled(reason=_):
-            return Err(TransitionError.AlreadyCancelled)
+            raise TransitionError.AlreadyCancelled
         case Draft:
-            return Err(TransitionError.NotSubmitted)
+            raise TransitionError.NotSubmitted
 
 
 # A shipped order can't be cancelled; cancelling twice is an error too.
-def cancel(order: Order, reason: str) -> Result[Order, TransitionError]:
+def cancel(order: Order, reason: str) -> Order raises TransitionError:
     match order.state:
         case Shipped(on=on):
-            return Err(TransitionError.AlreadyShipped(on=on))
+            raise TransitionError.AlreadyShipped(on=on)
         case Cancelled(reason=_):
-            return Err(TransitionError.AlreadyCancelled)
+            raise TransitionError.AlreadyCancelled
         case _:
-            return Ok(replace(order, state=OrderState.Cancelled(reason=reason)))
+            return replace(order, state=OrderState.Cancelled(reason=reason))

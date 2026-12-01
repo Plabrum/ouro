@@ -35,7 +35,7 @@ The output is `expected.stdout`, which the examples test checks.
 
 Generic records and generic functions across modules; enums with data and
 exhaustive `match`; `match` on a list with string-literal and `*rest`
-patterns for parsing; `Result` with `except e:` in the parser and in the step
+patterns for parsing; `raises CommandError` in the parser and `except e:` in the step
 loop; `T | None` with `except:`; `Date` (`Date.of`, comparison, `.weekday`,
 printing in an f-string); `replace` on records; list comprehensions;
 tail recursion for the command loop; `implements Eq` on `Priority`; f-string

@@ -41,6 +41,10 @@ enum Command:
 
 
 # What applying a command gives back: the new app and the lines to print.
+record CommandError:
+    message: str
+
+
 record Outcome:
     app: App
     lines: list[str]
@@ -84,66 +88,62 @@ def parse_date(text: str) -> Date | None:
             return None
 
 
-def need_date(text: str) -> Result[Date, str]:
+def need_date(text: str) -> Date raises CommandError:
     d = parse_date(text) except:
-        return Err(f"bad date '{text}' (want YYYY-MM-DD)")
-    return Ok(d)
+        raise CommandError(message=f"bad date '{text}' (want YYYY-MM-DD)")
+    return d
 
 
-def need_priority(text: str) -> Result[Priority, str]:
+def need_priority(text: str) -> Priority raises CommandError:
     p = parse_priority(text) except:
-        return Err(f"bad priority '{text}' (want high, medium or low)")
-    return Ok(p)
+        raise CommandError(message=f"bad priority '{text}' (want high, medium or low)")
+    return p
 
 
-def need_id(text: str) -> Result[int, str]:
+def need_id(text: str) -> int raises CommandError:
     n = parse_int(text) except:
-        return Err(f"bad id '{text}'")
-    return Ok(n)
+        raise CommandError(message=f"bad id '{text}'")
+    return n
 
 
-def parse(line: str) -> Result[Command, str]:
+def parse(line: str) -> Command raises CommandError:
     match split(strip(line), " "):
         case ["add", date, prio, first, *rest]:
-            d = need_date(date) except e:
-                return Err(e)
-            p = need_priority(prio) except e:
-                return Err(e)
-            return Ok(Command.Add(due=d, priority=p, title=join([first] + rest, " ")))
+            d = need_date(date)
+            p = need_priority(prio)
+            return Command.Add(due=d, priority=p, title=join([first] + rest, " "))
         case ["add", *_]:
-            return Err("add needs a date, a priority and a title")
+            raise CommandError(message="add needs a date, a priority and a title")
         case ["done", id, *_]:
-            n = need_id(id) except e:
-                return Err(e)
-            return Ok(Command.Done(id=n))
+            n = need_id(id)
+            return Command.Done(id=n)
         case ["done"]:
-            return Err("done needs a task id")
+            raise CommandError(message="done needs a task id")
         case ["rename", id, first, *rest]:
-            n = need_id(id) except e:
-                return Err(e)
-            return Ok(Command.Rename(id=n, title=join([first] + rest, " ")))
+            n = need_id(id)
+            return Command.Rename(id=n, title=join([first] + rest, " "))
         case ["rename", *_]:
-            return Err("rename needs a task id and a new title")
+            raise CommandError(message="rename needs a task id and a new title")
         case ["undo"]:
-            return Ok(Command.Undo)
+            return Command.Undo
         case ["list"]:
-            return Ok(Command.ListAll)
+            return Command.ListAll
         case ["list", "due-before", date]:
-            d = need_date(date) except e:
-                return Err(e)
-            return Ok(Command.ListDueBefore(date=d))
+            d = need_date(date)
+            return Command.ListDueBefore(date=d)
         case ["list", "priority", prio]:
-            p = need_priority(prio) except e:
-                return Err(e)
-            return Ok(Command.ListPriority(priority=p))
+            p = need_priority(prio)
+            return Command.ListPriority(priority=p)
         case ["list", *_]:
-            return Err("list takes nothing, 'due-before DATE' or 'priority LEVEL'")
+            raise CommandError(
+                message="list takes nothing, 'due-before DATE' or 'priority LEVEL'",
+            )
         case [""]:
-            return Err("empty command")
+            raise CommandError(message="empty command")
         case [verb, *_]:
-            return Err(f"unknown command '{verb}'")
+            raise CommandError(message=f"unknown command '{verb}'")
         case []:
-            return Err("empty command")
+            raise CommandError(message="empty command")
 
 
 def has_task(tasks: list[Task], id: int) -> bool:
@@ -170,23 +170,23 @@ def apply_add(app: App, due: Date, priority: Priority, title: str) -> Outcome:
     return Outcome(app=remember(app, next), lines=[f"added #{task.id}"])
 
 
-def apply_done(app: App, id: int) -> Result[Outcome, str]:
+def apply_done(app: App, id: int) -> Outcome raises CommandError:
     s = app.state
     if not has_task(s.tasks, id):
-        return Err(f"no task #{id}")
+        raise CommandError(message=f"no task #{id}")
     next = replace(s, tasks=[mark_done(t, id) for t in s.tasks])
-    return Ok(Outcome(app=remember(app, next), lines=[f"done #{id}"]))
+    return Outcome(app=remember(app, next), lines=[f"done #{id}"])
 
 
-def apply_rename(app: App, id: int, title: str) -> Result[Outcome, str]:
+def apply_rename(app: App, id: int, title: str) -> Outcome raises CommandError:
     s = app.state
     if not has_task(s.tasks, id):
-        return Err(f"no task #{id}")
+        raise CommandError(message=f"no task #{id}")
     next = replace(s, tasks=[retitle(t, id, title) for t in s.tasks])
-    return Ok(Outcome(app=remember(app, next), lines=[f"renamed #{id}"]))
+    return Outcome(app=remember(app, next), lines=[f"renamed #{id}"])
 
 
-def apply_undo(app: App) -> Result[Outcome, str]:
+def apply_undo(app: App) -> Outcome raises CommandError:
     p = pop(app.history) except:
-        return Err("nothing to undo")
-    return Ok(Outcome(app=App(state=p.top, history=p.rest), lines=["undone"]))
+        raise CommandError(message="nothing to undo")
+    return Outcome(app=App(state=p.top, history=p.rest), lines=["undone"])

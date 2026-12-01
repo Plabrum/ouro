@@ -3,13 +3,14 @@ enum Expr:
     Neg(inner: Expr)
     Add(left: Expr, right: Expr)
 
-def total(e: Expr) -> Result[int, str]:
+def total(e: Expr) -> int raises Problem:
     match e:
         case Num(value):
-            return Ok(value)
+            return value
         case Add(Neg(inner), other
-            a = total(inner) except err:
-                return Err(err)
-            b = total(other) except err:
-                return Err(err)
-            return Ok(b - a)
+            a = total(inner)
+            b = total(other)
+            return b - a
+
+record Problem:
+    message: str

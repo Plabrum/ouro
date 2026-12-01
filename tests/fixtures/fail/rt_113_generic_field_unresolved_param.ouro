@@ -1,6 +1,10 @@
+enum Outcome[T, U]:
+    Good(value: T)
+    Bad(error: U)
+
 record W[T, U]:
-    c: Result[T, U]
+    c: Outcome[T, U]
 
 def main() -> None:
-    w = W(c=Ok(1))
+    w = W(c=Outcome.Good(1))
     print(1)

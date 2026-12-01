@@ -67,6 +67,8 @@ fn generate_here(module: &Module, typed: &Typed, map: &SourceMap) -> String {
         tmp: 0,
         func: FuncId(0),
         tail: false,
+        targets: Vec::new(),
+        caught: Vec::new(),
     };
     g.program();
     g.out
@@ -501,6 +503,13 @@ struct Gen<'a> {
     /// Whether the current function contains a self tail call (and so is
     /// wrapped in `loop`).
     tail: bool,
+    /// Where an error goes, innermost last: `None` leaves the function,
+    /// `Some(label)` leaves that labeled block (a `try` body or a one-line
+    /// `except` expression) with the error as its value.
+    targets: Vec<Option<String>>,
+    /// The variable holding the error each enclosing handler caught (for a
+    /// bare `raise`); `None` for the handler of a `None`.
+    caught: Vec<Option<String>>,
 }
 
 impl Gen<'_> {
@@ -510,6 +519,53 @@ impl Gen<'_> {
         }
         self.out.push_str(s);
         self.out.push('\n');
+    }
+
+    fn error_type(&self, t: DefId) -> Type {
+        Type::Named(
+            t,
+            self.typed.types[t.0 as usize].name.as_str().into(),
+            Vec::new(),
+        )
+    }
+
+    /// `crate::__Raised::Ek` for error type `t`.
+    fn raised_variant(&self, t: DefId) -> String {
+        let k = self
+            .typed
+            .error_types
+            .iter()
+            .position(|&e| e == t)
+            .expect("an error type is registered");
+        format!("crate::__Raised::E{k}")
+    }
+
+    /// Whether the current function can raise (it returns a `Result`).
+    fn fallible(&self) -> bool {
+        self.typed.sigs[self.func.0 as usize]
+            .as_ref()
+            .is_some_and(|s| !s.raises.is_empty())
+    }
+
+    /// Leave the current error target with error `e` (a Rust expression of
+    /// type `__Raised`), as an expression of type `!`.
+    fn propagate(&self, e: &str) -> String {
+        match self.targets.last() {
+            Some(Some(label)) => format!("break {label} ::std::result::Result::Err({e})"),
+            _ => format!("return ::std::result::Result::Err({e})"),
+        }
+    }
+
+    /// `rhs`, a call that can raise, as its success value; the error goes to
+    /// the current target.
+    fn failing(&self, span: Span, rhs: String) -> String {
+        if !self.typed.raising_calls.contains_key(&span) {
+            return rhs;
+        }
+        let p = self.propagate("__e");
+        format!(
+            "match {rhs} {{ ::std::result::Result::Ok(__v) => __v, ::std::result::Result::Err(__e) => {p} }}"
+        )
     }
 
     fn fresh(&mut self) -> String {
@@ -547,6 +603,17 @@ impl Gen<'_> {
             self.indent += 1;
             self.module_body(m);
             self.indent -= 1;
+            self.line("}");
+        }
+        if !typed.error_types.is_empty() {
+            self.line("");
+            self.line("/// Every error type of the program: all fallible functions share it.");
+            self.line("#[derive(Clone)]");
+            self.line("pub(crate) enum __Raised {");
+            for (i, &t) in typed.error_types.iter().enumerate() {
+                let ty = rust_type(&self.error_type(t), typed);
+                self.line(&format!("    E{i}({ty}),"));
+            }
             self.line("}");
         }
         self.line("");
@@ -820,11 +887,17 @@ impl Gen<'_> {
                 .expect("a checked hook has a signature");
             let mut args = vec![format!("&{c}{gen}")];
             args.extend(sig.params.iter().map(|p| rust_type(&p.ty, typed)));
+            let ret = rust_type(&sig.ret, typed);
+            let ret = if sig.raises.is_empty() {
+                ret
+            } else {
+                format!("::std::result::Result<{ret}, crate::__Raised>")
+            };
             let line = format!(
                 "    pub(crate) {}: fn({}) -> {},",
                 mangle("w", &h.name),
                 args.join(", "),
-                rust_type(&sig.ret, typed)
+                ret
             );
             self.line(&line);
         }
@@ -892,8 +965,17 @@ impl Gen<'_> {
                     .as_ref()
                     .expect("a checked hook has a signature");
                 let map = typed.types[cid.0 as usize].instance(&imp.args);
+                // An infallible implementation of a fallible hook is
+                // adapted to return `Ok`.
+                let wrap_ok = !hsig.raises.is_empty()
+                    && typed.sigs
+                        [imp.funcs.iter().find(|(n, _)| *n == h.name).unwrap().1 .0 as usize]
+                        .as_ref()
+                        .is_some_and(|s| s.raises.is_empty());
+                let impl_fallible = !hsig.raises.is_empty() && !wrap_ok;
                 if hsig.params.iter().any(|p| needs_conv(&p.ty, &map))
                     || needs_conv(&hsig.ret, &map)
+                    || wrap_ok
                 {
                     // The contract's field holds the generic representation;
                     // the implementation takes and returns flattened values.
@@ -912,12 +994,25 @@ impl Gen<'_> {
                         .map(|(i, p)| conv(format!("__a{i}"), &p.ty, &map, false, 0))
                         .collect();
                     let call = format!("{j}(__t, {})", args.join(", "));
-                    format!(
-                        "|__t: &{cty}, {}| -> {} {{ {} }}",
-                        params.join(", "),
-                        rust_type(&generic_subst(&hsig.ret, &map), typed),
-                        conv(call, &hsig.ret, &map, true, 0)
-                    )
+                    let ret = rust_type(&generic_subst(&hsig.ret, &map), typed);
+                    let ok = ::std::string::String::from("::std::result::Result::Ok");
+                    let (ret, body) = if wrap_ok {
+                        (
+                            format!("::std::result::Result<{ret}, crate::__Raised>"),
+                            format!("{ok}({})", conv(call, &hsig.ret, &map, true, 0)),
+                        )
+                    } else if impl_fallible {
+                        (
+                            format!("::std::result::Result<{ret}, crate::__Raised>"),
+                            format!(
+                                "match {call} {{ {ok}(__v) => {ok}({}), ::std::result::Result::Err(__e) => ::std::result::Result::Err(__e) }}",
+                                conv("__v".into(), &hsig.ret, &map, true, 0)
+                            ),
+                        )
+                    } else {
+                        (ret, conv(call, &hsig.ret, &map, true, 0))
+                    };
+                    format!("|__t: &{cty}, {}| -> {ret} {{ {body} }}", params.join(", "))
                 } else {
                     j
                 }
@@ -990,8 +1085,16 @@ impl Gen<'_> {
                 format!("{mutable}{}: {t}", mangle("v", &p.name))
             }))
             .collect();
+        let fallible = !sig.raises.is_empty();
         let ret = rust_type(&sig.ret, self.typed);
+        let ret = if fallible {
+            format!("::std::result::Result<{ret}, crate::__Raised>")
+        } else {
+            ret
+        };
         let gen = generic_params(&sig.tparams, true);
+        self.targets.clear();
+        self.caught.clear();
         self.line(&format!(
             "pub(crate) fn {name}{gen}({}) -> {ret} {{",
             params.join(", ")
@@ -1002,12 +1105,19 @@ impl Gen<'_> {
             self.indent += 1;
             self.block_stmts(body);
             if sig.ret == Type::None {
-                self.line("return;");
+                self.line(if fallible {
+                    "return ::std::result::Result::Ok(());"
+                } else {
+                    "return;"
+                });
             }
             self.indent -= 1;
             self.line("}");
         } else {
             self.block_stmts(body);
+            if fallible && sig.ret == Type::None {
+                self.line("::std::result::Result::Ok(())");
+            }
         }
         self.indent -= 1;
         self.line("}");
@@ -1033,10 +1143,18 @@ impl Gen<'_> {
                 except,
                 ..
             } => {
-                let mut v = self.expr(value);
-                if let Some(ex) = except {
-                    v = self.except_expr(value, v, ex);
-                }
+                let v = match except {
+                    Some(ex)
+                        if matches!(self.typed.excepts[&value.span], ExceptKind::Raised { .. }) =>
+                    {
+                        self.except_raised(value, ex)
+                    }
+                    Some(ex) => {
+                        let v = self.expr(value);
+                        self.except_expr(value, v, ex)
+                    }
+                    None => self.expr(value),
+                };
                 match target {
                     BindTarget::Name(ident) => {
                         let id = self.typed.res.bindings[&ident.span];
@@ -1047,7 +1165,31 @@ impl Gen<'_> {
                     BindTarget::Discard(_) => self.line(&format!("let _ = {v};")),
                 }
             }
+            StmtKind::Return(None) if self.fallible() => {
+                self.line("return ::std::result::Result::Ok(());")
+            }
             StmtKind::Return(None) => self.line("return;"),
+            StmtKind::Raise(value) => {
+                let e = match value {
+                    Some(v) => {
+                        let t = self.typed.raises_at[&stmt.span];
+                        let v = self.expr(v);
+                        format!("{}({v})", self.raised_variant(t))
+                    }
+                    None => {
+                        let c = self
+                            .caught
+                            .last()
+                            .cloned()
+                            .flatten()
+                            .expect("a bare `raise` is inside a handler");
+                        format!("{c}.clone()")
+                    }
+                };
+                let p = self.propagate("__e");
+                self.line(&format!("{{ let __e = {e}; {p}; }}"));
+            }
+            StmtKind::Try { body, arms, .. } => self.try_stmt(stmt, body, arms),
             StmtKind::Return(Some(e)) => self.return_value(e),
             StmtKind::If {
                 branches,
@@ -1081,7 +1223,7 @@ impl Gen<'_> {
     /// `match e { Ok(v) => v, Err(err) => { block } }`, or the same on
     /// `Some`/`None`. The block leaves the function, so it needs no value.
     fn except_expr(&mut self, value: &Expr, subject: String, ex: &Except) -> String {
-        let kind = self.typed.excepts[&value.span];
+        let kind = self.typed.excepts[&value.span].clone();
         // The block's statements are generated into a scratch buffer.
         let saved = std::mem::take(&mut self.out);
         let saved_indent = self.indent;
@@ -1091,33 +1233,156 @@ impl Gen<'_> {
         self.indent = saved_indent;
         let body = body.replace('\n', " ");
         match kind {
-            ExceptKind::Result { def, ok, err } => {
-                let name = &self.typed.types[def.0 as usize].name;
-                let info = self.typed.enum_info(def).expect("an enum");
-                let m = self.typed.res.type_module(def);
-                let d = item_path(self.typed, m, &mangle("d", name));
-                let case = |i: usize| mangle("c", &info.variants[i].name);
-                let field = |i: usize| mangle("v", &info.variants[i].fields[0].name);
-                let bind = match ex.binding.as_ref().filter(|b| b.name != "_") {
-                    Some(b) => {
-                        let id = self.typed.res.bindings[&b.span];
-                        let t = rust_type(&self.typed.local_types[id.0 as usize], self.typed);
-                        format!("let {}: {t} = {}.clone();", mangle("v", &b.name), "__err")
-                    }
-                    None => String::new(),
-                };
-                format!(
-                    "match &*({subject}).0 {{ {d}::{ok_c} {{ {ok_f}: __ok }} => __ok.clone(), {d}::{err_c} {{ {err_f}: __err }} => {{ {bind} {body} }}, #[allow(unreachable_patterns)] _ => unreachable!() }}",
-                    ok_c = case(ok),
-                    ok_f = field(ok),
-                    err_c = case(err),
-                    err_f = field(err),
-                )
-            }
+            ExceptKind::Raised { .. } => unreachable!("lowered by except_raised"),
             ExceptKind::Optional => format!(
                 "match {subject} {{ ::std::option::Option::Some(__ok) => __ok, ::std::option::Option::None => {{ {body} }} }}"
             ),
         }
+    }
+
+    /// A one-line `except` on a call that can raise: the whole right-hand
+    /// side runs in a labeled block that every error leaves with `Err`.
+    fn except_raised(&mut self, value: &Expr, ex: &Except) -> String {
+        let ExceptKind::Raised { types } = self.typed.excepts[&value.span].clone() else {
+            unreachable!("checked as raised")
+        };
+        let n = self.fresh().trim_start_matches("__t").to_string();
+        let label = format!("'__x{n}");
+        let c = format!("__c{n}");
+        self.targets.push(Some(label.clone()));
+        let v = self.expr(value);
+        self.targets.pop();
+        let bind = match ex.binding.as_ref().filter(|b| b.name != "_") {
+            Some(b) if types.len() == 1 => {
+                let id = self.typed.res.bindings[&b.span];
+                let t = rust_type(&self.typed.local_types[id.0 as usize], self.typed);
+                format!(
+                    "let {}: {t} = match &{c} {{ {}(__x) => __x.clone(), _ => ::std::unreachable!() }};",
+                    mangle("v", &b.name),
+                    self.raised_variant(types[0])
+                )
+            }
+            _ => String::new(),
+        };
+        let saved = std::mem::take(&mut self.out);
+        let saved_indent = self.indent;
+        self.indent = 0;
+        self.caught.push(Some(c.clone()));
+        self.block_stmts(&ex.block);
+        self.caught.pop();
+        let body = std::mem::replace(&mut self.out, saved);
+        self.indent = saved_indent;
+        let body = body.replace('\n', " ");
+        format!(
+            "match ({label}: {{ ::std::result::Result::Ok::<_, crate::__Raised>({v}) }}) {{ ::std::result::Result::Ok(__v) => __v, ::std::result::Result::Err({c}) => {{ {bind} {body} }} }}"
+        )
+    }
+
+    /// `try:` body and `except` arms. The body is a labeled block that
+    /// evaluates to `Err(error)` when something in it raises; the handlers
+    /// then test the error against each arm in turn, like a `match`.
+    fn try_stmt(&mut self, stmt: &Stmt, body: &Block, arms: &[ExceptArm]) {
+        let info = self.typed.tries[&stmt.span].clone();
+        let n = self.fresh().trim_start_matches("__t").to_string();
+        let (label, r, c, h) = (
+            format!("'__try{n}"),
+            format!("__r{n}"),
+            format!("__c{n}"),
+            format!("'__h{n}"),
+        );
+        self.line(&format!(
+            "let {r}: ::std::result::Result<(), crate::__Raised> = {label}: {{"
+        ));
+        self.indent += 1;
+        self.targets.push(Some(label));
+        self.block_stmts(body);
+        self.targets.pop();
+        self.line("::std::result::Result::Ok(())");
+        self.indent -= 1;
+        self.line("};");
+        self.line(&format!("if let ::std::result::Result::Err({c}) = {r} {{"));
+        self.indent += 1;
+        self.line(&format!("{h}: {{"));
+        self.indent += 1;
+        self.caught.push(Some(c.clone()));
+        for (arm, alts) in arms.iter().zip(&info.arms) {
+            for (t, tp) in alts {
+                let ty = rust_type(&self.error_type(*t), self.typed);
+                let s = format!("__s{n}");
+                self.line(&format!(
+                    "if let {}(__v) = &{c} {{",
+                    self.raised_variant(*t)
+                ));
+                self.indent += 1;
+                self.line(&format!("let {s}: {ty} = __v.clone();"));
+                let alts = if has_binds(tp) {
+                    expand_or(tp)
+                } else {
+                    vec![tp.clone()]
+                };
+                for alt in &alts {
+                    self.arm_alt(alt, &s, arm.guard.as_ref(), &arm.body, &h);
+                }
+                self.indent -= 1;
+                self.line("}");
+            }
+        }
+        self.caught.pop();
+        if info.covered.len() < info.types.len() {
+            let p = self.propagate(&format!("{c}.clone()"));
+            self.line(&format!("{p};"));
+        } else {
+            self.line("::std::unreachable!();");
+        }
+        self.indent -= 1;
+        self.line("}");
+        self.indent -= 1;
+        self.line("}");
+        let none = std::collections::HashSet::new();
+        if flow::stmt_flow(stmt, &none) == flow::Flow::Exits {
+            self.line("::std::unreachable!();");
+        }
+    }
+
+    /// If `subject` matches `tp` (and the guard holds), bind its names, run
+    /// `body` and leave the labeled block `label`.
+    fn arm_alt(
+        &mut self,
+        tp: &TPat,
+        subject: &str,
+        guard: Option<&Expr>,
+        body: &Block,
+        label: &str,
+    ) {
+        let mut conds = Vec::new();
+        let mut binds = Vec::new();
+        self.pat_code(tp, subject, &mut conds, &mut binds);
+        let cond = if conds.is_empty() {
+            "true".to_string()
+        } else {
+            conds.join(" && ")
+        };
+        self.line(&format!("if {cond} {{"));
+        self.indent += 1;
+        for (id, value) in &binds {
+            let local = self.typed.res.local(*id);
+            let name = mangle("v", &local.name);
+            let t = rust_type(&self.typed.local_types[id.0 as usize], self.typed);
+            self.line(&format!("let {name}: {t} = {value};"));
+        }
+        if let Some(g) = guard {
+            let c = self.expr(g);
+            self.line(&format!("if {c} {{"));
+            self.indent += 1;
+        }
+        self.block_stmts(body);
+        self.line(&format!("break {label};"));
+        if guard.is_some() {
+            self.indent -= 1;
+            self.line("}");
+        }
+        self.indent -= 1;
+        self.line("}");
     }
 
     /// `return e`. A self call in tail position (`e` itself, or an arm of a
@@ -1125,7 +1390,10 @@ impl Gen<'_> {
     /// top of the function's loop; a conditional expression with such an
     /// arm is lowered to an `if` whose branches each return.
     fn return_value(&mut self, e: &Expr) {
-        if self.tail {
+        // In a function that can raise, a self call inside a `try` body is an
+        // ordinary call, so the `try` still sees its errors.
+        let in_try = self.fallible() && self.targets.iter().any(Option::is_some);
+        if self.tail && !in_try {
             let inner = strip_parens(e);
             if let Some(args) = is_self_call(inner, self.func, self.typed) {
                 self.tail_call(args);
@@ -1159,7 +1427,11 @@ impl Gen<'_> {
             }
         }
         let v = self.expr(e);
-        self.line(&format!("return {v};"));
+        if self.fallible() {
+            self.line(&format!("return ::std::result::Result::Ok({v});"));
+        } else {
+            self.line(&format!("return {v};"));
+        }
     }
 
     /// Evaluate every argument into a temporary (in source order), assign
@@ -1215,35 +1487,7 @@ impl Gen<'_> {
                 vec![tp.clone()]
             };
             for alt in &alts {
-                let mut conds = Vec::new();
-                let mut binds = Vec::new();
-                self.pat_code(alt, &subject, &mut conds, &mut binds);
-                let cond = if conds.is_empty() {
-                    "true".to_string()
-                } else {
-                    conds.join(" && ")
-                };
-                self.line(&format!("if {cond} {{"));
-                self.indent += 1;
-                for (id, value) in &binds {
-                    let local = self.typed.res.local(*id);
-                    let name = mangle("v", &local.name);
-                    let t = rust_type(&self.typed.local_types[id.0 as usize], self.typed);
-                    self.line(&format!("let {name}: {t} = {value};"));
-                }
-                if let Some(g) = &arm.guard {
-                    let c = self.expr(g);
-                    self.line(&format!("if {c} {{"));
-                    self.indent += 1;
-                }
-                self.block_stmts(&arm.body);
-                self.line(&format!("break {label};"));
-                if arm.guard.is_some() {
-                    self.indent -= 1;
-                    self.line("}");
-                }
-                self.indent -= 1;
-                self.line("}");
+                self.arm_alt(alt, &subject, arm.guard.as_ref(), &arm.body, &label);
             }
         }
         self.line("::std::unreachable!();");
@@ -1606,10 +1850,45 @@ impl Gen<'_> {
                     .push(cond),
             }
         }
+        if expr_raises(e, self.typed) {
+            return self.comp_loops(&groups, elem, &t);
+        }
+        // The chain wraps user expressions in closures, which a failing call
+        // can't leave (`return`/`break` don't cross a closure): none of them
+        // contain one, or this comprehension would be lowered as loops.
         let chain = self.comp_chain(&groups, 0, elem);
         format!(
             "::std::iter::Iterator::collect::<::ouro_rt::List<{}>>({chain})",
             rust_type(&t, self.typed)
+        )
+    }
+
+    /// A comprehension with a failing call inside: nested `for` loops that
+    /// push into a vector, so errors leave through `return`/`break`.
+    fn comp_loops(&mut self, groups: &[CompGroup], elem: &Expr, t: &Type) -> String {
+        let mut code = String::new();
+        for g in groups {
+            let var = match g.target {
+                CompTarget::Name(n) => mangle("v", &n.name),
+                CompTarget::Discard(_) => "_".into(),
+            };
+            let iter = self.expr(g.iter);
+            code.push_str(&format!(
+                "for {var} in ::std::iter::IntoIterator::into_iter({iter}) {{ "
+            ));
+            for f in &g.filters {
+                let c = self.expr(f);
+                code.push_str(&format!("if !({c}) {{ continue; }} "));
+            }
+        }
+        let e = self.expr(elem);
+        code.push_str(&format!("__out.push({e}); "));
+        for _ in groups {
+            code.push_str("} ");
+        }
+        format!(
+            "{{ let mut __out: ::std::vec::Vec<{}> = ::std::vec::Vec::new(); {code}::ouro_rt::List::from_vec(__out) }}",
+            rust_type(t, self.typed)
         )
     }
 
@@ -1805,6 +2084,7 @@ impl Gen<'_> {
                     .collect();
                 let decl: Vec<Type> = sig.params.iter().map(|p| p.ty.clone()).collect();
                 let v = self.ordered_call(&name, None, &names, args, Some((&decl, &map)));
+                let v = self.failing(call.span, v);
                 conv(v, &sig.ret, &map, false, 0)
             }
             Some(Res::Builtin(b)) => self.builtin(call, b, args),
@@ -1857,10 +2137,12 @@ impl Gen<'_> {
                     let names: Vec<&str> =
                         sig.params[1..].iter().map(|p| p.name.as_str()).collect();
                     let recv = self.expr(base);
-                    self.ordered_call(&callee, Some(recv), &names, args, None)
+                    let v = self.ordered_call(&callee, Some(recv), &names, args, None);
+                    self.failing(span, v)
                 } else {
                     let names: Vec<&str> = sig.params.iter().map(|p| p.name.as_str()).collect();
-                    self.ordered_call(&callee, None, &names, args, None)
+                    let v = self.ordered_call(&callee, None, &names, args, None);
+                    self.failing(span, v)
                 }
             }
             CallKind::ImplHook(f) => {
@@ -1877,7 +2159,8 @@ impl Gen<'_> {
                 };
                 let recv = format!("&{}", self.expr(base));
                 let names: Vec<&str> = sig.params.iter().map(|p| p.name.as_str()).collect();
-                self.ordered_call(&callee, Some(recv), &names, args, None)
+                let v = self.ordered_call(&callee, Some(recv), &names, args, None);
+                self.failing(span, v)
             }
             CallKind::Hook => {
                 let ExprKind::Field { base, name } = &func.kind else {
@@ -1904,6 +2187,7 @@ impl Gen<'_> {
                     args,
                     Some((&decl, &map)),
                 );
+                let call = self.failing(span, call);
                 let call = conv(call, &sig.ret, &map, false, 0);
                 format!("{{ let {t} = {recv}; {call} }}")
             }
@@ -2112,6 +2396,46 @@ struct CompGroup<'a> {
     target: &'a CompTarget,
     iter: &'a Expr,
     filters: Vec<&'a Expr>,
+}
+
+/// Whether `e` contains a call that can raise.
+fn expr_raises(e: &Expr, typed: &Typed) -> bool {
+    let go = |x: &Expr| expr_raises(x, typed);
+    match &e.kind {
+        ExprKind::Call { func, args } => {
+            typed.raising_calls.contains_key(&e.span)
+                || go(func)
+                || args.iter().any(|a| go(&a.value))
+        }
+        ExprKind::Field { base, .. } | ExprKind::Paren(base) => go(base),
+        ExprKind::Unary { operand, .. } => go(operand),
+        ExprKind::Index { base: a, index: b } | ExprKind::Binary { lhs: a, rhs: b, .. } => {
+            go(a) || go(b)
+        }
+        ExprKind::Cond {
+            then,
+            cond,
+            otherwise,
+        } => go(then) || go(cond) || go(otherwise),
+        ExprKind::FStr(parts) => parts.iter().any(|p| match p {
+            FStrPart::Expr(x, _) => go(x),
+            FStrPart::Lit { .. } => false,
+        }),
+        ExprKind::List(items) | ExprKind::Tuple(items) => items.iter().any(go),
+        ExprKind::Comprehension { elem, clauses } => {
+            go(elem)
+                || clauses.iter().any(|c| match c {
+                    CompClause::For { iter: x, .. } | CompClause::If { cond: x, .. } => go(x),
+                })
+        }
+        ExprKind::Name(_)
+        | ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Str(_)
+        | ExprKind::Bool(_)
+        | ExprKind::None
+        | ExprKind::Error => false,
+    }
 }
 
 /// Every local used in `e`, in order (with repeats).
