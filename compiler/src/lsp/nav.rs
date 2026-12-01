@@ -113,6 +113,8 @@ enum Imported {
     Item(Item),
     /// A module path: its dotted name, and its file.
     Module(String, FileId),
+    /// A name of a built-in module (`from math import exp`).
+    Builtin(crate::sema::resolve::Builtin),
 }
 
 /// Every name an `import` or `from ... import` line brings in, and every
@@ -122,9 +124,20 @@ fn import_names(a: &Analysis) -> Vec<(Span, Imported)> {
     let mut out = Vec::new();
     for m in &res.modules {
         for li in &m.imports {
-            let Some(t) = li.target else { continue };
-            let target = &res.modules[t];
             let (ImportKind::Module(path) | ImportKind::From { path, .. }) = &li.import.kind;
+            let Some(t) = li.target else {
+                if let ImportKind::From { names, .. } = &li.import.kind {
+                    for n in names {
+                        if let Some(b) =
+                            crate::sema::resolve::Builtin::in_module(&path.dotted(), &n.name)
+                        {
+                            out.push((n.span, Imported::Builtin(b)));
+                        }
+                    }
+                }
+                continue;
+            };
+            let target = &res.modules[t];
             out.push((path.span, Imported::Module(path.dotted(), target.file)));
             if let ImportKind::From { names, .. } = &li.import.kind {
                 for n in names {
@@ -164,6 +177,7 @@ fn describe(a: &Analysis, span: Span, kwargs: &[KwArg]) -> Found {
         return match what {
             Imported::Item(Item::Func(f) | Item::Value(f)) => func(a, f, span),
             Imported::Item(Item::Type(t)) => type_decl(a, t, span),
+            Imported::Builtin(b) => found(Some(super::builtins::builtin_hover(b)), None),
             Imported::Module(name, file) => {
                 found(Some(format!("module {name}")), Some(Span::point(file, 0)))
             }

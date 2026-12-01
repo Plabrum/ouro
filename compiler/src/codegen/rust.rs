@@ -2350,6 +2350,8 @@ impl Gen<'_> {
             Builtin::Split => {
                 self.ordered_call("::ouro_rt::split", None, &["s", "sep"], args, None)
             }
+            Builtin::Exp => self.ordered_call("f64::exp", None, &["x"], args, None),
+            Builtin::Log => self.ordered_call("f64::ln", None, &["x"], args, None),
             Builtin::Strip => self.ordered_call("::ouro_rt::strip", None, &["s"], args, None),
             Builtin::ParseInt => {
                 self.ordered_call("::ouro_rt::parse_int", None, &["s"], args, None)

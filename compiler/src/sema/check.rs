@@ -5904,6 +5904,15 @@ impl Checker<'_> {
                 self.args(call, name, None, &params, args, &mut None);
                 ret
             }
+            Builtin::Exp | Builtin::Log => {
+                let params = [ParamSig {
+                    name: "x".into(),
+                    span: None,
+                    ty: Type::Float,
+                }];
+                self.args(call, name, None, &params, args, &mut None);
+                Type::Float
+            }
             Builtin::Len => {
                 // Positional only, as in Python.
                 let Some(arg) = self.one_arg(call, name, args) else {

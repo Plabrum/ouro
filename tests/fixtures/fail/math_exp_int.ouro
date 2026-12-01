@@ -1,0 +1,4 @@
+from math import exp
+
+def main() -> None:
+    print(exp(1))

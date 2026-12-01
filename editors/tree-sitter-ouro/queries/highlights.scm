@@ -29,7 +29,7 @@
     "print" "str" "int" "float" "bool" "replace" "len" "join"
     "chars" "split" "parse_int" "strip" "min" "max"
     "checked_add" "checked_sub" "checked_mul" "checked_div"
-    "checked_mod" "checked_pow"))
+    "checked_mod" "checked_pow" "exp" "log"))
 
 (parameter
   name: (identifier) @variable.parameter)

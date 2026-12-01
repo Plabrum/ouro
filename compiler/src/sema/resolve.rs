@@ -47,6 +47,9 @@ pub struct FuncLoc {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct LocalId(pub u32);
 
+/// The name of the built-in `math` module.
+pub const MATH_MODULE: &str = "math";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Builtin {
     Print,
@@ -86,6 +89,12 @@ pub enum Builtin {
     ParseInt,
     /// `strip(s) -> str`.
     Strip,
+    /// `math.exp(x: float) -> float`: only in scope after
+    /// `from math import exp`.
+    Exp,
+    /// `math.log(x: float) -> float`: only in scope after
+    /// `from math import log`.
+    Log,
 }
 
 impl Builtin {
@@ -115,6 +124,25 @@ impl Builtin {
         Builtin::Strip,
     ];
 
+    /// The built-ins of the `math` module: not in scope until imported.
+    pub const MATH: [Builtin; 2] = [Builtin::Exp, Builtin::Log];
+
+    /// The built-in module a built-in lives in, if it isn't global.
+    pub fn module(self) -> Option<&'static str> {
+        match self {
+            Builtin::Exp | Builtin::Log => Some(MATH_MODULE),
+            _ => None,
+        }
+    }
+
+    /// The name `name` in the built-in module `module`.
+    pub fn in_module(module: &str, name: &str) -> Option<Builtin> {
+        match module {
+            MATH_MODULE => Builtin::MATH.into_iter().find(|b| b.name() == name),
+            _ => None,
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Builtin::Print => "print",
@@ -140,6 +168,8 @@ impl Builtin {
             Builtin::Split => "split",
             Builtin::ParseInt => "parse_int",
             Builtin::Strip => "strip",
+            Builtin::Exp => "exp",
+            Builtin::Log => "log",
         }
     }
 
@@ -206,6 +236,10 @@ pub struct ModScope {
     /// `from ledger import posting` brings the `posting` form into scope:
     /// this is the `PostingRule` contract of the module it came from.
     pub posting: Option<DefId>,
+    /// Names of built-in modules brought in by `from math import exp`.
+    pub builtin_imported: HashMap<String, Builtin>,
+    /// Built-in modules brought in by `import math`.
+    pub builtin_modules: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -521,6 +555,9 @@ impl<'a> Resolver<'a> {
         let program = self.program;
         for linked in &program.modules[m].imports {
             let Some(target) = linked.target else {
+                if self.builtin_import(m, &linked.import) {
+                    continue;
+                }
                 match &linked.import.kind {
                     ImportKind::From { names, .. } => self.res.scopes[m]
                         .poisoned
@@ -586,6 +623,45 @@ impl<'a> Resolver<'a> {
         }
     }
 
+    /// An import of a built-in module (`math`): bring its names in. Returns
+    /// whether the import named one.
+    fn builtin_import(&mut self, m: usize, import: &Import) -> bool {
+        let (ImportKind::Module(path) | ImportKind::From { path, .. }) = &import.kind;
+        let dotted = path.dotted();
+        if dotted != MATH_MODULE {
+            return false;
+        }
+        match &import.kind {
+            ImportKind::Module(path) => {
+                self.check_import_name(m, &path.parts[0], None);
+                self.res.scopes[m].builtin_modules.push(dotted);
+            }
+            ImportKind::From { names, .. } => {
+                for name in names {
+                    let Some(b) = Builtin::in_module(&dotted, &name.name) else {
+                        let mut d = Diagnostic::error(
+                            name.span,
+                            format!("module `{dotted}` has no name `{}`", name.name),
+                        );
+                        let all = Builtin::MATH.iter().map(|b| b.name());
+                        if let Some(s) = did_you_mean(&name.name, all) {
+                            d = d.with_note(format!("did you mean `{s}`?"));
+                        }
+                        self.diags.push(d);
+                        self.res.scopes[m].poisoned.insert(name.name.clone());
+                        continue;
+                    };
+                    if self.check_import_name(m, name, None) {
+                        self.res.scopes[m]
+                            .builtin_imported
+                            .insert(name.name.clone(), b);
+                    }
+                }
+            }
+        }
+        true
+    }
+
     /// The contract `PostingRule` declared in module `m`, if it declares
     /// one: what the `posting` form checks against.
     fn posting_contract(&self, m: usize) -> Option<DefId> {
@@ -618,7 +694,12 @@ impl<'a> Resolver<'a> {
             );
             return false;
         }
-        if let Some(b) = Builtin::from_name(&name.name) {
+        if let Some(b) = Builtin::from_name(&name.name)
+            .or_else(|| scope.builtin_imported.get(&name.name).copied())
+        {
+            if scope.builtin_imported.get(&name.name) == Some(&b) {
+                return false;
+            }
             self.diags.push(
                 Diagnostic::error(
                     name.span,
@@ -669,6 +750,9 @@ impl<'a> Resolver<'a> {
         }
         if let Some(item) = self.res.item_named(self.cur, name) {
             return Some(item.res());
+        }
+        if let Some(&b) = self.res.scopes[self.cur].builtin_imported.get(name) {
+            return Some(Res::Builtin(b));
         }
         if let Some(b) = Builtin::from_name(name) {
             return Some(Res::Builtin(b));
@@ -1055,6 +1139,30 @@ impl<'a> Resolver<'a> {
         }
         let imports = self.res.scopes[self.cur].mod_imports.clone();
         let names: Vec<&str> = parts.iter().map(|p| p.0).collect();
+        if let [module, member] = names[..] {
+            if self.res.scopes[self.cur]
+                .builtin_modules
+                .iter()
+                .any(|b| b == module)
+            {
+                match Builtin::in_module(module, member) {
+                    Some(b) => self.record_use(e.span, Res::Builtin(b)),
+                    None => {
+                        self.res.unknown.push(e.span);
+                        let mut d = Diagnostic::error(
+                            parts[1].1,
+                            format!("module `{module}` has no name `{member}`"),
+                        );
+                        let all = Builtin::MATH.iter().map(|b| b.name());
+                        if let Some(s) = did_you_mean(member, all) {
+                            d = d.with_note(format!("did you mean `{s}`?"));
+                        }
+                        self.diags.push(d);
+                    }
+                }
+                return true;
+            }
+        }
         // `a.b.name` with `a.b` a module.
         let found = imports
             .iter()
@@ -1122,6 +1230,10 @@ impl<'a> Resolver<'a> {
             .mod_imports
             .iter()
             .any(|(p, _)| p[0] == name)
+            || self.res.scopes[self.cur]
+                .builtin_modules
+                .iter()
+                .any(|b| b == name)
     }
 
     fn unknown(&mut self, name: &str, span: Span) {
@@ -1137,6 +1249,9 @@ impl<'a> Resolver<'a> {
             return;
         }
         let mut d = Diagnostic::error(span, format!("unknown name `{name}`"));
+        let math = [MATH_MODULE]
+            .into_iter()
+            .find(|m| Builtin::in_module(m, name).is_some());
         let removed = match name {
             "Ok" => Some("return the value itself: `return x`"),
             "Err" => Some("raise the error: `raise e`"),
@@ -1150,7 +1265,11 @@ impl<'a> Resolver<'a> {
             .filter(|d| d.variants.iter().any(|v| v.name.name == name))
             .map(|d| d.name.name.as_str())
             .collect();
-        if let [enum_name] = variants.as_slice() {
+        if let (Some(module), true) = (math, variants.is_empty()) {
+            d = d.with_note(format!(
+                "`{name}` is in the `{module}` module; add `from {module} import {name}` at the top"
+            ));
+        } else if let [enum_name] = variants.as_slice() {
             d = d.with_note(format!(
                 "`{name}` is a case of the enum `{enum_name}`; write `{enum_name}.{name}`"
             ));
@@ -1184,6 +1303,7 @@ impl<'a> Resolver<'a> {
         let scope = &self.res.scopes[self.cur];
         candidates.extend(scope.own.keys().map(String::as_str));
         candidates.extend(scope.imported.keys().map(String::as_str));
+        candidates.extend(scope.builtin_imported.keys().map(String::as_str));
         candidates.extend(Builtin::ALL.iter().map(|b| b.name()));
         candidates.extend(["True", "False", "None"]);
         did_you_mean(name, candidates)

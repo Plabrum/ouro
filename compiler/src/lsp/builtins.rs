@@ -97,6 +97,14 @@ pub fn builtin(b: Builtin) -> (&'static [&'static str], &'static str) {
             &["parse_int(s: str) -> int | None"],
             "An optional sign and ASCII digits; anything else gives `None`.",
         ),
+        Builtin::Exp => (
+            &["exp(x: float) -> float"],
+            "`e ** x`, from the `math` module (`from math import exp`). `exp(1000.0)` is `inf`.",
+        ),
+        Builtin::Log => (
+            &["log(x: float) -> float"],
+            "The natural logarithm, from the `math` module (`from math import log`). `log(0.0)` is `-inf`, `log(-1.0)` is `nan`.",
+        ),
         Builtin::Strip => (
             &["strip(s: str) -> str"],
             "Removes leading and trailing whitespace.",
@@ -137,7 +145,7 @@ mod tests {
 
     #[test]
     fn every_builtin_has_hover_text() {
-        for b in Builtin::ALL {
+        for b in Builtin::ALL.into_iter().chain(Builtin::MATH) {
             let (sigs, doc) = builtin(b);
             assert!(!sigs.is_empty() && !doc.is_empty(), "{}", b.name());
             assert!(builtin_hover(b).contains(b.name()), "{}", b.name());

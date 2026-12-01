@@ -7,6 +7,10 @@
     "cascades": 0,
     "max_diagnostics": 2
   },
+  "grades/main.ouro": {
+    "cascades": 0,
+    "max_diagnostics": 6
+  },
   "interest/main.ouro": {
     "cascades": 0,
     "max_diagnostics": 3
@@ -27,6 +31,10 @@
     "cascades": 0,
     "max_diagnostics": 2
   },
+  "maze/main.ouro": {
+    "cascades": 1,
+    "max_diagnostics": 3
+  },
   "orders/main.ouro": {
     "cascades": 0,
     "max_diagnostics": 5
@@ -42,18 +50,6 @@
   "orders/rules.ouro": {
     "cascades": 0,
     "max_diagnostics": 2
-  },
-  "primes/main.ouro": {
-    "cascades": 0,
-    "max_diagnostics": 2
-  },
-  "grades/main.ouro": {
-    "cascades": 0,
-    "max_diagnostics": 6
-  },
-  "report/main.ouro": {
-    "cascades": 0,
-    "max_diagnostics": 6
   },
   "parse/evaluator.ouro": {
     "cascades": 0,
@@ -87,15 +83,23 @@
     "cascades": 0,
     "max_diagnostics": 6
   },
-  "maze/main.ouro": {
-    "cascades": 1,
-    "max_diagnostics": 3
-  },
   "payroll/model.ouro": {
     "cascades": 0,
     "max_diagnostics": 3
   },
   "payroll/rules.ouro": {
+    "cascades": 0,
+    "max_diagnostics": 6
+  },
+  "pingpong/main.ouro": {
+    "cascades": 0,
+    "max_diagnostics": 3
+  },
+  "primes/main.ouro": {
+    "cascades": 0,
+    "max_diagnostics": 2
+  },
+  "report/main.ouro": {
     "cascades": 0,
     "max_diagnostics": 6
   },

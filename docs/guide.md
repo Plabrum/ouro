@@ -916,7 +916,8 @@ where an expression starts says Ouro has no dict or set literals.
 ## 4. Built-in reference
 
 These names are in scope in every file. They can't be shadowed. Anything
-not listed here isn't a built-in. (`Result`, `Ok` and `Err` don't exist: see
+not listed here isn't a built-in, except the [`math` module](#the-math-module)
+at the end of this section, which you import first. (`Result`, `Ok` and `Err` don't exist: see
 [Errors](#errors-raises-raise-tryexcept).)
 
 All text functions treat a `str` as a sequence of Unicode code points, as in
@@ -1088,6 +1089,37 @@ errors. It can't set a `private` field from outside the record's file.
 makes one, and is `None` when the date doesn't exist (month 13, February 30,
 February 29 in a common year). A `Date` has `.year`, `.month`, `.day` and
 `.weekday` (all `int`; Monday = 0 to Sunday = 6), supports `==` and `<` `<=` `>` `>=`, and prints as `2026-02-14`.
+
+### The `math` module
+
+`math` is a built-in module. Its names are not in scope until you import
+them, exactly as in Python, so a file that uses them still runs unchanged in
+Python:
+
+```ouro
+from math import exp, log
+
+def main() -> None:
+    print(exp(0.0), log(1.0))
+    print(log(0.0), log(-1.0), exp(1000.0))
+```
+
+```output
+1.0 0.0
+-inf nan inf
+```
+
+`import math` works too (then `math.exp(x)`). Using `exp` or `log` without an
+import is an "unknown name" error that tells you which import to add.
+
+- `exp(x: float) -> float`. `e ** x`.
+- `log(x: float) -> float`. The natural logarithm. There is no
+  `log(x, base)` form yet.
+
+Both take a `float` only; `exp(1)` is an error, write `exp(1.0)` or
+`exp(float(n))`. They never fail at runtime. Like float `/` and `**`, they
+follow IEEE 754: `log(0.0)` is `-inf`, `log(-1.0)` is `nan`, and `exp(1000.0)`
+is `inf`. (Python raises an error for those; that is a known difference.)
 
 ### Operators and conversions at a glance
 

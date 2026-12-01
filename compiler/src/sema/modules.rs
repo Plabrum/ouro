@@ -114,7 +114,8 @@ pub fn link(files: Vec<ParsedFile>, entry: Option<FileId>) -> (Program, Vec<Diag
             };
             let dotted = path.dotted();
             let target = by_name.get(dotted.as_str()).copied();
-            if target.is_none() {
+            // `math` is built in; a file of the project named `math` wins.
+            if target.is_none() && dotted != crate::sema::resolve::MATH_MODULE {
                 diags.push(
                     Diagnostic::error(path.span, format!("no module named `{dotted}`")).with_note(
                         format!(

@@ -1562,3 +1562,24 @@ fn payroll_breaking_an_imported_module() {
         Vec::<Value>::new()
     );
 }
+
+#[test]
+fn math_module_hover_and_definition() {
+    let mut c = Client::start();
+    c.initialize();
+    let uri = "file:///tmp/math_hover.ouro";
+    c.open(
+        uri,
+        "from math import exp\n\ndef main() -> None:\n    print(exp(0.0))\n",
+    );
+    assert!(c.diagnostics(uri).is_empty());
+    let want = "```ouro\nexp(x: float) -> float\n```";
+    // On the import and on the use.
+    for (line, character) in [(0, 19), (3, 11)] {
+        let text = hover_text(&mut c, uri, line, character);
+        assert!(text.as_str().unwrap().starts_with(want), "{text}");
+        // Nothing to jump to, and nothing breaks.
+        let r = c.request("textDocument/definition", at(uri, line, character));
+        assert!(r.get("error").is_none(), "{r}");
+    }
+}

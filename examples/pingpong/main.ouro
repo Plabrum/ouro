@@ -1,0 +1,140 @@
+# Ranking an office ping-pong league with MCMC. Each player has a skill, the
+# chance that a beats b is a logistic function of (skill a - skill b), and a
+# Metropolis sampler draws skills from their posterior given the results.
+# The accept/reject step is where `exp` and `log` are needed. Run it with
+#
+#     ouro run examples/pingpong/main.ouro
+
+from math import exp, log
+
+
+record Match:
+    winner: int
+    loser: int
+
+
+MATCHES = [
+    Match(winner=0, loser=1),
+    Match(winner=0, loser=1),
+    Match(winner=0, loser=2),
+    Match(winner=0, loser=3),
+    Match(winner=1, loser=0),
+    Match(winner=1, loser=2),
+    Match(winner=1, loser=3),
+    Match(winner=1, loser=3),
+    Match(winner=2, loser=1),
+    Match(winner=2, loser=3),
+    Match(winner=2, loser=3),
+    Match(winner=3, loser=2),
+    Match(winner=3, loser=0),
+]
+
+BURN_IN = 2000
+SAMPLES = 40000
+
+
+record Skills:
+    a: float
+    b: float
+    c: float
+    d: float
+
+
+def get(s: Skills, i: int) -> float:
+    match i:
+        case 0:
+            return s.a
+        case 1:
+            return s.b
+        case 2:
+            return s.c
+        case _:
+            return s.d
+
+
+def put(s: Skills, i: int, v: float) -> Skills:
+    match i:
+        case 0:
+            return replace(s, a=v)
+        case 1:
+            return replace(s, b=v)
+        case 2:
+            return replace(s, c=v)
+        case _:
+            return replace(s, d=v)
+
+
+def add(s: Skills, t: Skills) -> Skills:
+    return Skills(a=s.a + t.a, b=s.b + t.b, c=s.c + t.c, d=s.d + t.d)
+
+
+# A small linear congruential generator, so the output is the same on every
+# run. The product stays below 2**63.
+def next_seed(seed: int) -> int:
+    return (1103515245 * seed + 12345) % 2147483648
+
+
+def uniform(seed: int) -> float:
+    return float(seed) / 2147483648.0
+
+
+# log of the chance that the winner wins, given their skill difference.
+def log_win(diff: float) -> float:
+    return -log(1.0 + exp(-diff))
+
+
+# Standard normal prior on each skill, plus the log-likelihood of the results.
+def log_posterior(s: Skills) -> float:
+    prior = -0.5 * sum([get(s, i) * get(s, i) for i in range(4)])
+    results = sum([log_win(get(s, m.winner) - get(s, m.loser)) for m in MATCHES])
+    return prior + results
+
+
+# One chain, as a tail-recursive loop. `left` steps remain; the sums only
+# count once the burn-in is over. Returns the summed skills and how many
+# proposals were accepted.
+def sample(
+    left: int,
+    s: Skills,
+    lp: float,
+    seed: int,
+    total: Skills,
+    accepted: int,
+) -> tuple[Skills, int]:
+    if left == 0:
+        return (total, accepted)
+    s1 = next_seed(seed)
+    s2 = next_seed(s1)
+    s3 = next_seed(s2)
+    who = (s1 // 1024) % 4
+    proposal = put(s, who, get(s, who) + (uniform(s2) - 0.5) * 1.5)
+    proposal_lp = log_posterior(proposal)
+    # Accept with probability min(1, p'/p). `log(0.0)` is `-inf`, so a draw of
+    # exactly 0 is never accepted.
+    take = log(uniform(s3)) < proposal_lp - lp
+    now = proposal if take else s
+    now_lp = proposal_lp if take else lp
+    kept = add(total, now) if left <= SAMPLES else total
+    return sample(left - 1, now, now_lp, s3, kept, accepted + (1 if take else 0))
+
+
+def row(name: str, mean: float) -> str:
+    return f"{name:<5}{mean:>7.2f}"
+
+
+def main() -> None:
+    zero = Skills(a=0.0, b=0.0, c=0.0, d=0.0)
+    start = log_posterior(zero)
+    steps = BURN_IN + SAMPLES
+    result = sample(steps, zero, start, 42, zero, 0)
+    match result:
+        case (total, accepted):
+            n = float(SAMPLES)
+            print("posterior mean skill")
+            print(row("ada", total.a / n))
+            print(row("bo", total.b / n))
+            print(row("cy", total.c / n))
+            print(row("di", total.d / n))
+            print(
+                f"accepted {100.0 * float(accepted) / float(steps):.0f}% of proposals",
+            )
