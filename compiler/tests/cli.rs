@@ -77,3 +77,19 @@ fn known_options_still_work() {
     assert_eq!(out.status.code(), Some(2));
     assert!(text(&out.stderr).contains("can't read `missing.ouro`"));
 }
+
+/// `case [x, *rest]` shares the tail instead of copying it, so walking a
+/// million-element list is linear. Quadratic copying would take minutes; the
+/// bound is generous because it includes compiling the program.
+#[test]
+fn list_rest_pattern_is_linear() {
+    let start = std::time::Instant::now();
+    let out = ouro(&["run", "tests/fixtures/pass/list_rest_linear.ouro"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "1000000.0\n");
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(30),
+        "too slow: {:?}",
+        start.elapsed()
+    );
+}

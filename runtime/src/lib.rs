@@ -215,45 +215,77 @@ pub fn str_repeat(s: &Str, n: i64) -> Str {
 
 // ----- lists -------------------------------------------------------------------
 
-/// Ouro's `list[T]`: an immutable slice, shared by reference counting, so
-/// copying a list is an `Rc` increment. Building a new list copies the
-/// elements it keeps.
-pub struct List<T>(Rc<[T]>);
+/// Ouro's `list[T]`: an immutable view (shared buffer, start offset, length)
+/// onto a reference-counted array. Copying a list is an `Rc` increment, and
+/// `rest` (the tail after the first element) is an `Rc` increment plus an
+/// offset bump, so `case [x, *rest]` recursion is linear. There is no
+/// mutation, so a view never needs to be materialized; building a new list
+/// copies the elements it keeps.
+pub struct List<T> {
+    buf: Rc<[T]>,
+    start: usize,
+    len: usize,
+}
 
 impl<T> Clone for List<T> {
     fn clone(&self) -> Self {
-        List(self.0.clone())
+        List {
+            buf: self.buf.clone(),
+            start: self.start,
+            len: self.len,
+        }
     }
 }
 
 impl<T: PartialEq> PartialEq for List<T> {
     fn eq(&self, other: &Self) -> bool {
-        self.0[..] == other.0[..]
+        self.as_slice() == other.as_slice()
     }
 }
 
 impl<T: std::fmt::Debug> std::fmt::Debug for List<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_list().entries(self.0.iter()).finish()
+        f.debug_list().entries(self.as_slice().iter()).finish()
     }
 }
 
 impl<T> List<T> {
+    fn from_rc(buf: Rc<[T]>) -> List<T> {
+        let len = buf.len();
+        List { buf, start: 0, len }
+    }
+
     pub fn from_vec(v: Vec<T>) -> List<T> {
-        List(Rc::from(v))
+        List::from_rc(Rc::from(v))
     }
 
     /// `len(xs)`.
     pub fn len(&self) -> i64 {
-        self.0.len() as i64
+        self.len as i64
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.len == 0
     }
 
     pub fn as_slice(&self) -> &[T] {
-        &self.0
+        &self.buf[self.start..self.start + self.len]
+    }
+
+    /// Everything after the first `n` elements, sharing the buffer (empty
+    /// when `n` is at least the length).
+    pub fn skip(&self, n: usize) -> List<T> {
+        let n = n.min(self.len);
+        List {
+            buf: self.buf.clone(),
+            start: self.start + n,
+            len: self.len - n,
+        }
+    }
+
+    /// Everything after the first element, sharing the buffer.
+    pub fn rest(&self) -> List<T> {
+        self.skip(1)
     }
 }
 
@@ -261,37 +293,40 @@ impl<T: Clone> List<T> {
     /// `xs[i]`: `None` for a negative or too-large index (no Python-style
     /// negative indexing).
     pub fn get(&self, i: i64) -> Option<T> {
-        usize::try_from(i).ok().and_then(|i| self.0.get(i)).cloned()
+        usize::try_from(i)
+            .ok()
+            .and_then(|i| self.as_slice().get(i))
+            .cloned()
     }
 
     /// `xs + ys`.
     pub fn concat(a: &List<T>, b: &List<T>) -> List<T> {
-        if a.0.is_empty() {
+        if a.is_empty() {
             return b.clone();
         }
-        if b.0.is_empty() {
+        if b.is_empty() {
             return a.clone();
         }
-        a.0.iter().chain(b.0.iter()).cloned().collect()
+        a.as_slice().iter().chain(b.as_slice().iter()).cloned().collect()
     }
 
     /// A new list of `f` applied to each element (the compiler's covariant
     /// coercions, such as `list[int]` to `list[int | None]`).
     pub fn map<U>(&self, f: impl FnMut(T) -> U) -> List<U> {
-        self.0.iter().cloned().map(f).collect()
+        self.as_slice().iter().cloned().map(f).collect()
     }
 }
 
 impl<T> FromIterator<T> for List<T> {
     fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> List<T> {
-        List(iter.into_iter().collect())
+        List::from_rc(iter.into_iter().collect())
     }
 }
 
 /// Goes through a list by value, cloning each element (an `Rc` increment
 /// at most).
 pub struct ListIter<T> {
-    list: Rc<[T]>,
+    list: List<T>,
     next: usize,
 }
 
@@ -299,13 +334,13 @@ impl<T: Clone> Iterator for ListIter<T> {
     type Item = T;
 
     fn next(&mut self) -> Option<T> {
-        let x = self.list.get(self.next)?.clone();
+        let x = self.list.as_slice().get(self.next)?.clone();
         self.next += 1;
         Some(x)
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        let n = self.list.len() - self.next;
+        let n = self.list.len - self.next;
         (n, Some(n))
     }
 }
@@ -316,7 +351,7 @@ impl<T: Clone> IntoIterator for List<T> {
 
     fn into_iter(self) -> ListIter<T> {
         ListIter {
-            list: self.0,
+            list: self,
             next: 0,
         }
     }
@@ -324,7 +359,7 @@ impl<T: Clone> IntoIterator for List<T> {
 
 /// `sum(xs)` on `list[int]`: `0` for an empty list; traps on overflow.
 pub fn sum_int(xs: &List<i64>, loc: &Loc) -> i64 {
-    xs.0.iter().fold(0, |acc, &x| add(acc, x, loc))
+    xs.as_slice().iter().fold(0, |acc, &x| add(acc, x, loc))
 }
 
 /// `sum(xs)` on `list[float]`: `0.0` for an empty list. Uses the same
@@ -333,7 +368,7 @@ pub fn sum_int(xs: &List<i64>, loc: &Loc) -> i64 {
 pub fn sum_float(xs: &List<f64>) -> f64 {
     let mut total = 0.0f64;
     let mut c = 0.0f64;
-    for &x in xs.0.iter() {
+    for &x in xs.as_slice().iter() {
         let t = total + x;
         if total.abs() >= x.abs() {
             c += (total - t) + x;
@@ -352,18 +387,18 @@ pub fn sum_float(xs: &List<f64>) -> f64 {
 
 /// `x in xs`: the first element equal to `x` (`==`), in order. Never fails.
 pub fn member<T: PartialEq>(x: &T, xs: &List<T>) -> bool {
-    xs.0.iter().any(|y| y == x)
+    xs.as_slice().iter().any(|y| y == x)
 }
 
 /// `join(parts, sep)`: one allocation, no recursion.
 pub fn join(parts: List<Str>, sep: Str) -> Str {
     let mut len = 0usize;
-    for p in parts.0.iter() {
+    for p in parts.as_slice().iter() {
         len += p.len();
     }
-    len += sep.len() * parts.0.len().saturating_sub(1);
+    len += sep.len() * parts.as_slice().len().saturating_sub(1);
     let mut out = String::with_capacity(len);
-    for (i, p) in parts.0.iter().enumerate() {
+    for (i, p) in parts.as_slice().iter().enumerate() {
         if i > 0 {
             out.push_str(&sep);
         }
@@ -404,7 +439,7 @@ pub fn strip(s: Str) -> Str {
 /// `max(xs)`: `None` for an empty list. Like Python, the first element that
 /// no later one is greater than (`>`), so `nan` behaves as it does there.
 pub fn max<T: PartialOrd + Clone>(xs: &List<T>) -> Option<T> {
-    let mut it = xs.0.iter();
+    let mut it = xs.as_slice().iter();
     let mut best = it.next()?;
     for x in it {
         if x > best {
@@ -416,7 +451,7 @@ pub fn max<T: PartialOrd + Clone>(xs: &List<T>) -> Option<T> {
 
 /// `min(xs)`: `None` for an empty list; see [`max`].
 pub fn min<T: PartialOrd + Clone>(xs: &List<T>) -> Option<T> {
-    let mut it = xs.0.iter();
+    let mut it = xs.as_slice().iter();
     let mut best = it.next()?;
     for x in it {
         if x < best {
@@ -451,7 +486,7 @@ pub fn range(start: i64, stop: i64) -> List<i64> {
     if len > (isize::MAX as i128) / 8 {
         out_of_memory();
     }
-    List((start..stop).collect())
+    (start..stop).collect()
 }
 
 // ----- dates -------------------------------------------------------------------

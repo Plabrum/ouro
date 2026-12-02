@@ -1678,9 +1678,7 @@ impl Gen<'_> {
                         self.pat_code(&subs[0], &head, conds, binds);
                     }
                     if !matches!(subs[1].kind, TPatKind::Wild) {
-                        let tail = format!(
-                            "::ouro_rt::List::from_vec(({subject}).as_slice()[1..].to_vec())"
-                        );
+                        let tail = format!("({subject}).rest()");
                         self.pat_code(&subs[1], &tail, conds, binds);
                     }
                 }
