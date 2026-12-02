@@ -181,7 +181,9 @@ impl Checker<'_> {
                 Type::List(u) => Some((**u).clone()),
                 _ => None,
             })
-            .filter(|u| !u.is_error());
+            // A hint with a hole in it (from a generic argument still being
+            // inferred) would give the lambda a partly unknown result type.
+            .filter(|u| !u.has_error());
         match method {
             ListMethod::Sorted | ListMethod::SortedBy => {
                 if args.is_empty() {
@@ -257,8 +259,13 @@ impl Checker<'_> {
             }
             ListMethod::Fold => {
                 let init = &args[0].value;
-                let acc = match hint.as_ref().filter(|h| !h.is_error()) {
-                    Some(h) => {
+                // The accumulator's type comes from `init`. The expected
+                // type is used only when `init` can't say on its own (`[]`
+                // or `None`); otherwise a wider expected type such as
+                // `int | None` would make `acc` optional. A hint with a hole
+                // in it is never used.
+                let acc = match hint.as_ref().filter(|h| !h.has_error()) {
+                    Some(h) if needs_context(init) => {
                         let param = ParamSig {
                             name: "init".into(),
                             span: None,
@@ -274,6 +281,7 @@ impl Checker<'_> {
                         );
                         h.clone()
                     }
+                    Some(h) => self.synth_hinted(init, h),
                     None => self.synth(init),
                 };
                 let Some((_, raises)) = self.callback(
@@ -379,4 +387,10 @@ impl Checker<'_> {
             }
         }
     }
+}
+
+/// Whether `fold`'s `init` needs the expected type to have one: an empty
+/// list literal or `None`.
+fn needs_context(init: &Expr) -> bool {
+    is_empty_list(init) || matches!(strip_parens(init).kind, ExprKind::None)
 }

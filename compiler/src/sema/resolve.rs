@@ -1295,10 +1295,10 @@ impl<'a> Resolver<'a> {
             ));
         } else if let (Some(note), true) = (removed, variants.is_empty()) {
             d = Diagnostic::error(span, format!("`{name}` doesn't exist in Ouro")).with_note(note);
-        } else if let Some(note) = python_habit(name) {
-            d = d.with_note(note);
         } else if let Some(&(_, bound, kind)) = self.expired.iter().rev().find(|(n, ..)| n == name)
         {
+            // Checked before `python_habit`: a name the user did bind (now
+            // out of scope) isn't a reach for Python's built-in.
             d = if kind == LocalKind::Comp {
                 d.with_label(
                     bound,
@@ -1309,6 +1309,8 @@ impl<'a> Resolver<'a> {
                 d.with_label(bound, format!("`{name}` is bound here, inside a block"))
                     .with_note("a name bound inside a block (such as an `if` branch) isn't visible after the block ends")
             };
+        } else if let Some(note) = python_habit(name) {
+            d = d.with_note(note);
         } else if let Some(s) = self.suggest(name) {
             d = d.with_note(format!("did you mean `{s}`?"));
         }

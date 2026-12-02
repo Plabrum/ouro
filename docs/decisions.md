@@ -285,8 +285,10 @@ Examples kept needing this: sorting records by a field (`grades`, `report`,
   - `fold(init: A, f: fn(A, T) -> A) -> A`. The starting value comes first,
     because it fixes the accumulator's type, and the callback takes
     `(acc, x)` in the same order: `xs.fold(0.0, fn(acc, x) => acc + x)`.
-    When the call has an expected type (`total: float = xs.fold(...)`), that
-    is `A`; otherwise `A` is the type of `init`.
+    `A` is the type of `init`. Only an `init` of `[]` or `None`, which
+    can't say on its own, takes `A` from the expected type
+    (`best: int | None = xs.fold(None, ...)`), so a wider expected type never
+    widens the accumulator.
   - `sorted(key=f)` sorts by `f`'s result, `sorted()` by the elements
     themselves. `key` is keyword-only, as in Python. The sort is stable, so
     elements with equal keys keep their order. There is no `reverse=`:

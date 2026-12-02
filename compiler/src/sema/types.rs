@@ -294,6 +294,27 @@ impl Type {
         }
     }
 
+    /// Whether `Type::Error` (an unknown or not-yet-inferred type) appears
+    /// anywhere inside the type, as in `list[<unknown>]`.
+    pub fn has_error(&self) -> bool {
+        match self {
+            Type::Error => true,
+            Type::Optional(t) | Type::List(t) => t.has_error(),
+            Type::Tuple(ts) => ts.iter().any(Type::has_error),
+            Type::Named(_, _, args) => args.iter().any(Type::has_error),
+            Type::Fn {
+                params,
+                ret,
+                raises,
+            } => params
+                .iter()
+                .chain([&**ret])
+                .chain(raises)
+                .any(Type::has_error),
+            _ => false,
+        }
+    }
+
     /// Whether the type mentions a generic parameter.
     pub fn has_params(&self) -> bool {
         match self {

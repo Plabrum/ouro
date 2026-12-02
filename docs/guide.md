@@ -474,8 +474,8 @@ The rules, briefly:
   `sorted(key=f)`, `any(f)`, `all(f)` and `find(f)`. The callbacks run in list
   order, and `any`, `all` and `find` stop at the first element that decides.
 - `fold(init, fn(acc, x) => ...)` takes the starting value first, because it
-  fixes the accumulator's type. To start from `None`, state the result type:
-  `best: int | None = xs.fold(None, fn(acc, x) => ...)`.
+  fixes the accumulator's type. To start from `None` or `[]`, state the
+  result type: `best: int | None = xs.fold(None, fn(acc, x) => ...)`.
 - `key=` is keyword-only, and keys are `int`, `float`, `str`, `Date`, a
   newtype of those, or tuples of them (compared item by item). The sort is
   stable. There is no `reverse=`: negate a number, `key=fn(s) => -s.total`.

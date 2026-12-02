@@ -287,6 +287,18 @@ impl<T> List<T> {
     pub fn rest(&self) -> List<T> {
         self.skip(1)
     }
+
+    /// The elements that dropping this list will free: the whole buffer
+    /// (including any a `rest` view has skipped) when this is its last
+    /// reference, and nothing when the buffer is shared. `Link::release`
+    /// walks these so deep structures are freed without recursion.
+    pub fn freed_on_drop(&self) -> &[T] {
+        if Rc::strong_count(&self.buf) == 1 {
+            &self.buf
+        } else {
+            &[]
+        }
+    }
 }
 
 impl<T: Clone> List<T> {
@@ -1058,6 +1070,17 @@ pub mod stack_guard {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn float_keys_put_every_nan_last() {
+        let neg_nan = -f64::NAN;
+        assert!(neg_nan.is_nan() && neg_nan.is_sign_negative());
+        let mut xs = [1.0, neg_nan, f64::NEG_INFINITY, f64::NAN, -0.0, 0.0];
+        xs.sort_by(super::Key::key_cmp);
+        assert_eq!(xs[..4], [f64::NEG_INFINITY, -0.0, 0.0, 1.0]);
+        assert!(xs[0].is_sign_negative() && xs[1].is_sign_negative());
+        assert!(xs[4].is_nan() && xs[5].is_nan());
+    }
+
+    #[test]
     fn list_methods() {
         let xs = List::from_vec(vec![3i64, 1, 2]);
         let ok = |f: fn(i64) -> bool| move |x: i64| -> Result<bool, &'static str> { Ok(f(x)) };
@@ -1377,10 +1400,17 @@ impl Key for i64 {
     }
 }
 
-/// IEEE total order: `-0.0` before `0.0`, and `nan` after every number.
+/// IEEE total order (`-0.0` before `0.0`), except that every `nan` sorts
+/// after every number whatever its sign bit. `total_cmp` alone puts a
+/// negative `nan` (from `-x`, or `inf - inf` on x86) before `-inf`.
 impl Key for f64 {
     fn key_cmp(&self, o: &Self) -> std::cmp::Ordering {
-        self.total_cmp(o)
+        match (self.is_nan(), o.is_nan()) {
+            (true, true) => std::cmp::Ordering::Equal,
+            (true, false) => std::cmp::Ordering::Greater,
+            (false, true) => std::cmp::Ordering::Less,
+            (false, false) => self.total_cmp(o),
+        }
     }
 }
 

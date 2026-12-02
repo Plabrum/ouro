@@ -407,7 +407,7 @@ fn link_walk(
             if body.is_empty() {
                 return body;
             }
-            format!("for {x} in ({expr}).as_slice() {{ {body} }}")
+            format!("for {x} in ({expr}).freed_on_drop() {{ {body} }}")
         }
         Type::Tuple(ts) => ts
             .iter()
