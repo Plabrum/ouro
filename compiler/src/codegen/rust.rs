@@ -39,7 +39,7 @@
 
 use std::fmt::Write as _;
 
-use crate::sema::check::{Access, CallKind, DatePart, ExceptKind};
+use crate::sema::check::{Access, CallKind, DatePart, ExceptKind, ListMethod};
 use crate::sema::exhaust::{Ctor, TPat, TPatKind};
 use crate::sema::flow;
 use crate::sema::resolve::{Builtin, FuncId, LocalId, Res};
@@ -147,10 +147,23 @@ pub fn rust_type(t: &Type, typed: &Typed) -> String {
             }
         },
         Type::Param(_, name) => mangle("t", name),
+        Type::Fn { params, ret, .. } => format!("::ouro_rt::Func<{}>", fn_dyn(params, ret, typed)),
         Type::Error => {
             unreachable!("type `{t}` reached codegen")
         }
     }
+}
+
+/// `dyn Fn(A, B) -> Result<R, __Raised>`: every function value returns a
+/// `Result`, whatever it raises, so function types that differ only in
+/// `raises` share one representation.
+fn fn_dyn(params: &[Type], ret: &Type, typed: &Typed) -> String {
+    let ps: Vec<String> = params.iter().map(|p| rust_type(p, typed)).collect();
+    format!(
+        "dyn ::std::ops::Fn({}) -> ::std::result::Result<{}, crate::__Raised>",
+        ps.join(", "),
+        rust_type(ret, typed)
+    )
 }
 
 type TMap = [(TypeParamId, Type)];
@@ -171,6 +184,15 @@ fn generic_subst(t: &Type, map: &TMap) -> Type {
             n.clone(),
             args.iter().map(|t| generic_subst(t, map)).collect(),
         ),
+        Type::Fn {
+            params,
+            ret,
+            raises,
+        } => Type::Fn {
+            params: params.iter().map(|t| generic_subst(t, map)).collect(),
+            ret: Box::new(generic_subst(ret, map)),
+            raises: raises.clone(),
+        },
         _ => t.clone(),
     }
 }
@@ -321,8 +343,10 @@ fn generic_params(
             };
             match (bounds, p.eq) {
                 (false, _) => n,
-                (true, true) => format!("{n}: Clone + PartialEq + ::ouro_rt::Nullable{err}"),
-                (true, false) => format!("{n}: Clone + ::ouro_rt::Nullable{err}"),
+                (true, true) => {
+                    format!("{n}: Clone + PartialEq + 'static + ::ouro_rt::Nullable{err}")
+                }
+                (true, false) => format!("{n}: Clone + 'static + ::ouro_rt::Nullable{err}"),
             }
         })
         .collect();
@@ -637,9 +661,6 @@ impl Gen<'_> {
             self.indent -= 1;
             self.line("}");
         }
-        if !typed.error_types.is_empty()
-            || !typed.error_params.is_empty()
-            || !typed.error_bounds.is_empty()
         {
             self.line("");
             self.line("/// Every error type of the program: all fallible functions share it.");
@@ -1805,17 +1826,19 @@ impl Gen<'_> {
             ExprKind::Name(name) => match self.typed.res.uses.get(&e.span) {
                 Some(&Res::Value(f)) => self.value_ref(f),
                 Some(&Res::Type(id)) => self.contract_value(id),
+                Some(&Res::Func(f)) => self.func_value(f, self.func_path(f)),
                 _ => format!("{}.clone()", mangle("v", name)),
             },
             ExprKind::Field { .. }
                 if matches!(
                     self.typed.res.uses.get(&e.span),
-                    Some(Res::Value(_) | Res::Type(_))
+                    Some(Res::Value(_) | Res::Type(_) | Res::Func(_))
                 ) =>
             {
                 match self.typed.res.uses.get(&e.span) {
                     Some(&Res::Value(f)) => self.value_ref(f),
                     Some(&Res::Type(id)) => self.contract_value(id),
+                    Some(&Res::Func(f)) => self.func_value(f, self.func_path(f)),
                     _ => unreachable!(),
                 }
             }
@@ -1828,6 +1851,9 @@ impl Gen<'_> {
                     let me = &self.typed.types[imp.0 as usize].name;
                     let m = self.typed.res.type_module(imp);
                     return format!("{}()", item_path(self.typed, m, &mangle("p", me)));
+                }
+                if let Access::Method(f) = self.typed.accesses[&e.span] {
+                    return self.func_value(f, self.method_path(f));
                 }
                 let b = self.expr(base);
                 match self.typed.accesses[&e.span] {
@@ -1866,8 +1892,10 @@ impl Gen<'_> {
                         format!("{callee}({b})")
                     }
                     Access::Variant(..) => unreachable!("handled above"),
+                    Access::Method(_) => unreachable!("handled above"),
                 }
             }
+            ExprKind::Lambda(l) => self.lambda(e, l),
             ExprKind::Paren(inner) => self.expr(inner),
             ExprKind::Call { func, args } => self.call(e, func, args),
             ExprKind::Unary {
@@ -1945,6 +1973,70 @@ impl Gen<'_> {
                 unreachable!("unsupported expression reached codegen")
             }
         }
+    }
+
+    /// A function value for `def` or method `f`, whose Rust function is at
+    /// `path`: a closure that calls it.
+    fn func_value(&mut self, f: FuncId, path: String) -> String {
+        let sig = self.typed.sigs[f.0 as usize].clone().expect("a signature");
+        let params: Vec<Type> = sig.params.iter().map(|p| p.ty.clone()).collect();
+        let names: Vec<String> = (0..params.len()).map(|i| format!("__a{i}")).collect();
+        let typed_names: Vec<String> = names
+            .iter()
+            .zip(&params)
+            .map(|(n, t)| format!("{n}: {}", rust_type(t, self.typed)))
+            .collect();
+        let call = format!("{path}({})", names.join(", "));
+        let body = if sig.raises.is_empty() {
+            format!("::std::result::Result::Ok({call})")
+        } else {
+            call
+        };
+        let dyn_ty = fn_dyn(&params, &sig.ret, self.typed);
+        format!(
+            "::ouro_rt::Func::<{dyn_ty}>(::std::rc::Rc::new(|{}| {body}))",
+            typed_names.join(", ")
+        )
+    }
+
+    /// `fn(x, y: T) -> R => body` as a closure that owns clones of the
+    /// locals it uses. Its body's failing calls return `Err` from the
+    /// closure.
+    fn lambda(&mut self, e: &Expr, l: &Lambda) -> String {
+        let Type::Fn { params, ret, .. } = self.ty(e).clone() else {
+            unreachable!("a lambda has a function type")
+        };
+        let spans: Vec<Span> = l.params.iter().map(|p| p.name.span).collect();
+        let mut caps = self.captures(&[&l.body], &spans);
+        if uses_self(&l.body, self.typed) {
+            caps.push_str("let this = this.clone(); ");
+        }
+        let saved_targets = std::mem::replace(&mut self.targets, vec![None]);
+        let saved_caught = std::mem::take(&mut self.caught);
+        let saved_tail = std::mem::replace(&mut self.tail, false);
+        let body = self.expr(&l.body);
+        self.targets = saved_targets;
+        self.caught = saved_caught;
+        self.tail = saved_tail;
+        let ps: Vec<String> = l
+            .params
+            .iter()
+            .zip(&params)
+            .map(|(p, t)| {
+                let n = if p.name.name == "_" {
+                    "_".to_string()
+                } else {
+                    mangle("v", &p.name.name)
+                };
+                format!("{n}: {}", rust_type(t, self.typed))
+            })
+            .collect();
+        let rt = rust_type(&ret, self.typed);
+        let dyn_ty = fn_dyn(&params, &ret, self.typed);
+        format!(
+            "{{ {caps}::ouro_rt::Func::<{dyn_ty}>(::std::rc::Rc::new(move |{}| -> ::std::result::Result<{rt}, crate::__Raised> {{ ::std::result::Result::Ok({body}) }})) }}",
+            ps.join(", ")
+        )
     }
 
     /// `[elem for x in xs if p for y in ys]` as one iterator chain (see the
@@ -2215,6 +2307,17 @@ impl Gen<'_> {
     fn special_call(&mut self, kind: CallKind, span: Span, func: &Expr, args: &[Arg]) -> String {
         match kind {
             CallKind::Wrap(_) => self.expr(&args[0].value),
+            CallKind::FnValue => {
+                let t = self.fresh();
+                let f = self.expr(func);
+                let mut vals = Vec::new();
+                for a in args {
+                    vals.push(self.expr(&a.value));
+                }
+                let call = self.failing(span, format!("({t}.0)({})", vals.join(", ")));
+                format!("{{ let {t} = {f}; {call} }}")
+            }
+            CallKind::ListMethod(m) => self.list_method(m, span, func, args),
             CallKind::DateOf => self.ordered_call(
                 "::ouro_rt::Date::of",
                 None,
@@ -2360,6 +2463,50 @@ impl Gen<'_> {
                 let built = self.build(id, &parts, &[]);
                 format!("{{ let {t} = {base}; {built} }}")
             }
+        }
+    }
+
+    /// `xs.map(f)` and the other list methods.
+    fn list_method(&mut self, m: ListMethod, span: Span, func: &Expr, args: &[Arg]) -> String {
+        let ExprKind::Field { base, .. } = &func.kind else {
+            unreachable!("a list method call's callee is a field access")
+        };
+        let recv = self.expr(base);
+        let elem = match self.ty(base) {
+            Type::List(t) => (**t).clone(),
+            _ => unreachable!("a list method on a non-list"),
+        };
+        let name = match m {
+            ListMethod::Sorted => {
+                return format!("::ouro_rt::list_sorted(&{recv})");
+            }
+            ListMethod::Map => "map",
+            ListMethod::Filter => "filter",
+            ListMethod::Fold => "fold",
+            ListMethod::SortedBy => "sorted_by",
+            ListMethod::Any => "any",
+            ListMethod::All => "all",
+            ListMethod::Find => "find",
+        };
+        if m == ListMethod::Fold {
+            let init = self.expr(&args[0].value);
+            let f = self.expr(&args[1].value);
+            return self.failing(
+                span,
+                format!("::ouro_rt::list_fold(&{recv}, {init}, &*({f}).0)"),
+            );
+        }
+        let f = self.expr(&args[0].value);
+        let call = self.failing(span, format!("::ouro_rt::list_{name}(&{recv}, &*({f}).0)"));
+        if m != ListMethod::Find {
+            return call;
+        }
+        // `(T | None) | None` is `T | None`.
+        match elem {
+            Type::Param(..) => format!("::ouro_rt::Nullable::canon({call})"),
+            Type::Optional(_) => format!("({call}).flatten()"),
+            Type::None => format!("{{ let _ = {call}; }}"),
+            _ => call,
         }
     }
 
@@ -2549,6 +2696,9 @@ fn expr_raises(e: &Expr, typed: &Typed) -> bool {
                     CompClause::For { iter: x, .. } | CompClause::If { cond: x, .. } => go(x),
                 })
         }
+        // Creating a closure can't fail; its body's failing calls return
+        // from the closure.
+        ExprKind::Lambda(_) => false,
         ExprKind::Name(_)
         | ExprKind::Int(_)
         | ExprKind::Float(_)
@@ -2556,6 +2706,76 @@ fn expr_raises(e: &Expr, typed: &Typed) -> bool {
         | ExprKind::Bool(_)
         | ExprKind::None
         | ExprKind::Error => false,
+    }
+}
+
+/// Whether `e` (a lambda body) uses `Self` in a default hook, which is the
+/// reference `this` a closure must own.
+fn uses_self(e: &Expr, typed: &Typed) -> bool {
+    let mut found = false;
+    walk(e, &mut |x| {
+        if matches!(x.kind, ExprKind::Name(_))
+            && matches!(typed.res.uses.get(&x.span), Some(Res::Type(id)) if typed.contract(*id).is_some())
+        {
+            found = true;
+        }
+    });
+    found
+}
+
+/// Call `f` on `e` and every expression inside it, lambda bodies included.
+fn walk(e: &Expr, f: &mut dyn FnMut(&Expr)) {
+    f(e);
+    match &e.kind {
+        ExprKind::Call { func, args } => {
+            walk(func, f);
+            for a in args {
+                walk(&a.value, f);
+            }
+        }
+        ExprKind::Field { base, .. } | ExprKind::Paren(base) => walk(base, f),
+        ExprKind::Unary { operand, .. } => walk(operand, f),
+        ExprKind::Index { base: a, index: b } | ExprKind::Binary { lhs: a, rhs: b, .. } => {
+            walk(a, f);
+            walk(b, f);
+        }
+        ExprKind::Cond {
+            then,
+            cond,
+            otherwise,
+        } => {
+            walk(then, f);
+            walk(cond, f);
+            walk(otherwise, f);
+        }
+        ExprKind::FStr(parts) => {
+            for p in parts {
+                if let FStrPart::Expr(x, _) = p {
+                    walk(x, f);
+                }
+            }
+        }
+        ExprKind::List(items) | ExprKind::Tuple(items) => {
+            for i in items {
+                walk(i, f);
+            }
+        }
+        ExprKind::Comprehension { elem, clauses } => {
+            for c in clauses {
+                match c {
+                    CompClause::For { iter: x, .. } | CompClause::If { cond: x, .. } => walk(x, f),
+                }
+            }
+            walk(elem, f);
+        }
+        ExprKind::Lambda(l) => walk(&l.body, f),
+        ExprKind::Name(_)
+        | ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Str(_)
+        | ExprKind::Bool(_)
+        | ExprKind::None
+        | ExprKind::Error => {}
     }
 }
 
@@ -2605,6 +2825,7 @@ fn local_uses(e: &Expr, typed: &Typed, out: &mut Vec<LocalId>) {
             }
             go(elem);
         }
+        ExprKind::Lambda(l) => go(&l.body),
         ExprKind::Int(_)
         | ExprKind::Float(_)
         | ExprKind::Str(_)

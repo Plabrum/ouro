@@ -36,7 +36,7 @@ impl Checker<'_> {
     }
 
     /// "`A`", "`A` and `B`", "`A`, `B` and `C`" (`conj` is "and" or "or").
-    fn ticks(&self, ts: &[Type], conj: &str) -> String {
+    pub(super) fn ticks(&self, ts: &[Type], conj: &str) -> String {
         let names: Vec<String> = ts.iter().map(|t| format!("`{}`", self.tname(t))).collect();
         match names.split_last() {
             None => String::new(),
@@ -45,7 +45,7 @@ impl Checker<'_> {
         }
     }
 
-    fn bar(&self, ts: &[Type]) -> String {
+    pub(super) fn bar(&self, ts: &[Type]) -> String {
         ts.iter()
             .map(|t| self.tname(t))
             .collect::<Vec<_>>()
@@ -92,7 +92,7 @@ impl Checker<'_> {
     }
 
     /// The error types of a `raises` clause, with each type's span.
-    fn lower_raises(&mut self, r: &Raises, quiet: bool) -> (Vec<Type>, Vec<Span>) {
+    pub(super) fn lower_raises(&mut self, r: &Raises, quiet: bool) -> (Vec<Type>, Vec<Span>) {
         let mut out: Vec<Type> = Vec::new();
         let mut spans = Vec::new();
         for te in &r.types {
@@ -287,6 +287,21 @@ impl Checker<'_> {
         match t {
             Type::Optional(x) | Type::List(x) => self.mark_error_params(x, found),
             Type::Tuple(xs) => xs.iter().for_each(|x| self.mark_error_params(x, found)),
+            Type::Fn {
+                params,
+                ret,
+                raises,
+            } => {
+                for r in raises {
+                    if let Type::Param(q, _) = r {
+                        found.insert(*q);
+                    }
+                    self.mark_error_params(r, found);
+                }
+                for x in params.iter().chain([&**ret]) {
+                    self.mark_error_params(x, found);
+                }
+            }
             Type::Named(id, _, args) => {
                 let params = &self.typed.types[id.0 as usize].params;
                 for (p, a) in params.iter().zip(args) {
@@ -429,6 +444,21 @@ impl Checker<'_> {
         match t {
             Type::Optional(x) | Type::List(x) => self.error_args_in(x, out),
             Type::Tuple(xs) => xs.iter().for_each(|x| self.error_args_in(x, out)),
+            Type::Fn {
+                params,
+                ret,
+                raises,
+            } => {
+                for r in raises {
+                    if matches!(r, Type::Named(..)) && self.error_type_of(r).is_ok() {
+                        out.push(r.clone());
+                    }
+                    self.error_args_in(r, out);
+                }
+                for x in params.iter().chain([&**ret]) {
+                    self.error_args_in(x, out);
+                }
+            }
             Type::Named(id, _, args) => {
                 let params = &self.typed.types[id.0 as usize].params;
                 for (p, a) in params.iter().zip(args) {
@@ -583,8 +613,24 @@ impl Checker<'_> {
             .into_iter()
             .filter(|t| self.error_type_of(t).is_ok())
             .collect();
+        self.call_raises(call, func, raises, true);
+    }
+
+    /// Register what a call raises: nothing becomes a silent call when
+    /// `always` (the callee returns a `Result` regardless), else the call is
+    /// recorded as raising and its errors go outward.
+    pub(super) fn call_raises(
+        &mut self,
+        call: &Expr,
+        func: &Expr,
+        raises: Vec<Type>,
+        always: bool,
+    ) {
+        let raises: Vec<Type> = raises.into_iter().filter(|t| !t.is_error()).collect();
         if raises.is_empty() {
-            self.typed.silent_calls.insert(call.span);
+            if always {
+                self.typed.silent_calls.insert(call.span);
+            }
             return;
         }
         for t in &raises {
@@ -615,7 +661,7 @@ impl Checker<'_> {
         if items.is_empty() {
             return;
         }
-        if self.func.is_none() {
+        if self.func.is_none() && self.frames.is_empty() {
             let mut seen = HashSet::new();
             for it in &items {
                 if !seen.insert(it.site) {

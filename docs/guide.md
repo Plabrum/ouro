@@ -369,6 +369,124 @@ Lists are immutable. `xs + ys` makes a new list, and `x in xs` tests
 membership (for types that support `==`). An empty list literal needs a type
 from its context: `empty: list[int] = []`.
 
+### Lambdas and list methods
+
+Functions are values. `fn(x) => expr` is a lambda: the parentheses are always
+there, and the body is one expression (anything longer is a `def`, which is a
+value too). A lambda's parameter types come from where it is used, as for
+`s` in `students.filter(fn(s) => ...)`; where nothing says what a parameter
+is, write it (`fn(s: Student) => s.total`, with an optional `-> T` before the
+`=>`). A lambda can use any name in scope. Lists have a few methods that take
+functions; each returns a new value and they chain:
+
+```ouro
+record Student:
+    name: str
+    total: float
+
+def label(s: Student) -> str:
+    return f"{s.name}: {s.total:.1f}"
+
+def main() -> None:
+    students = [
+        Student(name="ada", total=92.5),
+        Student(name="bo", total=48.0),
+        Student(name="cy", total=92.5),
+        Student(name="di", total=71.0),
+    ]
+    passing = students.filter(fn(s) => s.total > 50.0).map(fn(s) => s.name)
+    print(join(passing, ", "))
+    ranked = students.sorted(key=fn(s) => (-s.total, s.name))
+    print(join(ranked.map(label), "\n"))
+    print(students.fold(0.0, fn(acc, s) => acc + s.total))
+    print(students.any(fn(s) => s.total < 50.0))
+    print(students.all(fn(s) => s.total < 50.0))
+    best = students.find(fn(s) => s.total > 90.0)
+    if best is not None:
+        print(best.name)
+```
+
+```output
+ada, cy, di
+ada: 92.5
+cy: 92.5
+di: 71.0
+bo: 48.0
+304.0
+True
+False
+ada
+```
+
+A function's type is `fn(A, B) -> R`, so a function can take one, return one,
+and a lambda can capture what is in scope:
+
+```ouro
+def adder(n: int) -> fn(int) -> int:
+    return fn(x) => x + n
+
+def twice(f: fn(int) -> int, x: int) -> int:
+    return f(f(x))
+
+def main() -> None:
+    print(twice(adder(3), 10))
+    print(twice(fn(x) => x * x, 3))
+```
+
+```output
+16
+81
+```
+
+A function type lists the errors its functions can raise, as `fn(str) -> int
+raises BadNumber`. A lambda's `raises` is inferred from its body, and a list
+method raises what its callback raises, so `texts.map(parse)` raises what
+`parse` does:
+
+```ouro
+record BadNumber:
+    text: str
+
+def parse(text: str) -> int raises BadNumber:
+    n = parse_int(text) except:
+        raise BadNumber(text=text)
+    return n
+
+def total(texts: list[str]) -> int raises BadNumber:
+    return texts.map(parse).fold(0, fn(acc, n) => acc + n)
+
+def main() -> None:
+    try:
+        print(total(["1", "2", "3"]))
+        print(total(["4", "x"]))
+    except BadNumber(text=t):
+        print(f"not a number: {t}")
+```
+
+```output
+6
+not a number: x
+```
+
+The rules, briefly:
+
+- The methods are `map(f)`, `filter(f)`, `fold(init, f)`, `sorted()`,
+  `sorted(key=f)`, `any(f)`, `all(f)` and `find(f)`. The callbacks run in list
+  order, and `any`, `all` and `find` stop at the first element that decides.
+- `fold(init, fn(acc, x) => ...)` takes the starting value first, because it
+  fixes the accumulator's type. To start from `None`, state the result type:
+  `best: int | None = xs.fold(None, fn(acc, x) => ...)`.
+- `key=` is keyword-only, and keys are `int`, `float`, `str`, `Date`, a
+  newtype of those, or tuples of them (compared item by item). The sort is
+  stable. There is no `reverse=`: negate a number, `key=fn(s) => -s.total`.
+- `Record.method` is a function that takes the record first, so
+  `students.map(Student.average)` works. A top-level `def`, by name or as
+  `mod.f`, is a function value too.
+- Functions can't be compared with `==` or printed.
+- Generic functions, built-ins such as `len`, and bound methods
+  (`s.average` without a call) aren't values yet; wrap them in a lambda:
+  `fn(x) => len(x)`.
+
 ### Top-level constants
 
 A name bound at the top of a file, outside any function, is a constant. It
@@ -395,38 +513,29 @@ top is 65
 
 ### Searching and filtering without `for`
 
-There is no `for` statement and no `any`/`all`, but the same jobs are short.
-
-"Is there one that matches?" is a comprehension plus `len(...) > 0`. A scan that
-stops at the first hit is a tail-recursive function that returns `T | None`
-(here, the index of the match):
+There is no `for` statement, but the same jobs are short. "Is there one that
+matches?" is `any`, "do they all match?" is `all`, and "which one?" is `find`,
+which returns `T | None`. All three stop at the first element that decides the
+answer:
 
 ```ouro
-def has_negative(xs: list[int]) -> bool:
-    return len([x for x in xs if x < 0]) > 0
-
-def find_first(xs: list[int], target: int, i: int) -> int | None:
-    match xs:
-        case []:
-            return None
-        case [x, *rest]:
-            if x == target:
-                return i
-            return find_first(rest, target, i + 1)
-
 def main() -> None:
-    print(has_negative([1, -2]))
-    print(has_negative([1, 2]))
-    print(find_first([4, 5, 6], 6, 0))
-    print(find_first([4, 5, 6], 9, 0))
+    xs = [4, 5, 6]
+    print(xs.any(fn(x) => x < 0))
+    print(xs.all(fn(x) => x > 0))
+    print(xs.find(fn(x) => x > 4))
+    print(xs.find(fn(x) => x > 9))
 ```
 
 ```output
-True
 False
-2
+True
+5
 None
 ```
+
+A scan that needs more than a yes-or-no test, such as finding an *index*, is a
+tail-recursive function over `match xs: case [x, *rest]:`.
 
 To drop the `None`s from a `list[int | None]`, filter with `is not None`. The
 comprehension's element is then an `int`:
@@ -1000,13 +1109,13 @@ generated descriptors, for a double-entry ledger.
 
 | In Python you write | In Ouro | Do this instead |
 |---|---|---|
-| `s.split(",")`, `s.strip()`, `", ".join(xs)` | built-in types have **no methods** | free functions: `split(s, ",")`, `strip(s)`, `join(xs, ", ")` |
-| `len(x)`, `max(xs, key=f)` | `max`, `min` take a list (returns `T \| None`) or exactly two values (returns `T`); no `key=` | `max(xs)` or `max(a, b)`; to pick by a field, write a recursive function |
+| `s.split(",")`, `s.strip()`, `", ".join(xs)` | `str` and the other scalar types have **no methods**; lists have only `map`, `filter`, `fold`, `sorted`, `any`, `all`, `find` | free functions: `split(s, ",")`, `strip(s)`, `join(xs, ", ")` |
+| `len(x)`, `max(xs, key=f)` | `max`, `min` take a list (returns `T \| None`) or exactly two values (returns `T`); no `key=` | `max(xs)` or `max(a, b)`; to pick by a field, `xs.sorted(key=fn(p) => p.age)` and take the last |
 | `d = {}`, `{1, 2}` | **no dict and no set** | a list of records or tuples; `x in xs` for membership |
 | `for x in xs:` | **no `for` statement, no `while`** | a list comprehension to build a list, or a tail-recursive function with `match xs: case [first, *rest]:` |
 | `x += 1`, `x = x + 1` | **no mutation**, no reassignment, no shadowing | pass the new value forward: `return go(n - 1, acc + 1)`; `replace(rec, f=v)` for records |
 | `raise`, `try`/`except` | **typed errors**: a function lists what it can raise; no `finally`, no `else`, no catching what isn't declared | `def f() -> T raises E:`, `raise E(...)`, `try:`/`except E:`; or `T \| None` |
-| `key=len`, `map(f, xs)`, `lambda` | **functions aren't values yet** | a comprehension, or a recursive function |
+| `lambda x: x * 2`, `sorted(xs, key=f)`, `map(f, xs)` | lambdas are `fn(x) => x * 2`; sorting, mapping and filtering are **list methods** that chain | `xs.sorted(key=fn(s) => s.total)`, `xs.filter(fn(x) => x > 0).map(fn(x) => x * 2)`; see [Lambdas and list methods](#lambdas-and-list-methods) |
 | `7 / 2` on ints | `/` is float-only, `//` is int-only | `7 // 2`, or `float(a) / float(b)` |
 | `2**63` is a big number | `int` is 64-bit and **overflow traps** | `checked_add` and friends return `int \| None`; see [runtime failures](#5-runtime-failures) |
 | `xs[i]`, `xs[-1]` | returns `T \| None`; negative indexes are `None` | `xs[i] except: ...`, or `match` / `is None` |
@@ -1018,7 +1127,7 @@ generated descriptors, for a double-entry ledger.
 | `class C:` with methods, inheritance | `record`, `enum`, `contract`; no inheritance | a record with methods; a contract for an extension point |
 | `x.y` on a record returns the field | same, but private fields are file-private | `private` hides names outside the file |
 | `"a" "b"`, `"""..."""` | adjacent strings and triple quotes don't exist | `"a" + "b"`; `join([...], "\n")` for multi-line text |
-| `sorted(xs)`, `any`, `all`, `abs` | not provided | write a small recursive function, or a comprehension |
+| `sorted(xs)`, `any(...)`, `all(...)` | list methods: `xs.sorted()`, `xs.any(fn(x) => ...)` | `abs` isn't provided: `x if x >= 0 else -x` |
 | `f"{x!r}"`, `f"{x=}"`, `f"{x:^10}"` | not supported | `f"x={x}"`; the supported specs are in [the reference](#format-specs) |
 | `import x` runs code | importing has no effects | build catalogs and state explicitly in `main` |
 | `def f(x):` without types | parameters and returns are **annotated** | `def f(x: int) -> int:` |
@@ -1198,6 +1307,22 @@ or the result overflows (`-2^63 // -1`).
 `replace(record, field=value, ...) -> record`. A copy of a record with the named
 fields changed, checked like a constructor: unknown fields and wrong types are
 errors. It can't set a `private` field from outside the record's file.
+
+### List methods
+
+Lists have these methods; each returns a new value. `T` is the element type.
+
+- `xs.map(f: fn(T) -> U) -> list[U]`
+- `xs.filter(f: fn(T) -> bool) -> list[T]`
+- `xs.fold(init: A, f: fn(A, T) -> A) -> A`
+- `xs.sorted() -> list[T]`, for ordered `T` (`int`, `float`, `str`, `Date`, and
+  tuples of those)
+- `xs.sorted(key=f: fn(T) -> K) -> list[T]`, a stable sort for ordered `K`
+- `xs.any(f: fn(T) -> bool) -> bool` (`False` for an empty list)
+- `xs.all(f: fn(T) -> bool) -> bool` (`True` for an empty list)
+- `xs.find(f: fn(T) -> bool) -> T | None`, the first match
+
+See [Lambdas and list methods](#lambdas-and-list-methods).
 
 ### `Date`
 

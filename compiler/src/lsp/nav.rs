@@ -492,6 +492,20 @@ fn type_text(t: &TypeExpr) -> String {
         }
         TypeExprKind::None => "None".into(),
         TypeExprKind::Union(parts) => parts.iter().map(type_text).collect::<Vec<_>>().join(" | "),
+        TypeExprKind::Fn {
+            params,
+            ret,
+            raises,
+        } => {
+            let params: Vec<String> = params.iter().map(type_text).collect();
+            let mut out = format!("fn({}) -> {}", params.join(", "), type_text(ret));
+            if let Some(r) = raises {
+                let types: Vec<String> = r.types.iter().map(type_text).collect();
+                out += &format!(" raises {}", types.join(" | "));
+            }
+            out
+        }
+        TypeExprKind::Paren(inner) => format!("({})", type_text(inner)),
         TypeExprKind::Error => "...".into(),
     }
 }
@@ -741,6 +755,7 @@ fn expr(e: &Expr, out: &mut Vec<KwArg>) {
                 expr(e, out);
             }
         }
+        ExprKind::Lambda(l) => expr(&l.body, out),
         ExprKind::Comprehension { elem, clauses } => {
             for c in clauses {
                 match c {

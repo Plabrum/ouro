@@ -95,32 +95,6 @@ def letter(total: int) -> str:
     return "F"
 
 
-# True when `a` ranks above `b`: higher average, then name.
-def ranks_before(a: Student, b: Student) -> bool:
-    if a.total != b.total:
-        return a.total > b.total
-    return a.name < b.name
-
-
-# There is no sort, so ranking is an insertion sort.
-def insert(student: Student, ranked: list[Student]) -> list[Student]:
-    match ranked:
-        case []:
-            return [student]
-        case [first, *rest]:
-            if ranks_before(student, first):
-                return [student] + ranked
-            return [first] + insert(student, rest)
-
-
-def rank(students: list[Student], ranked: list[Student]) -> list[Student]:
-    match students:
-        case []:
-            return ranked
-        case [first, *rest]:
-            return rank(rest, insert(first, ranked))
-
-
 def last(ranked: list[Student]) -> Student:
     match ranked:
         case [only]:
@@ -176,7 +150,8 @@ def statistics(students: list[Student], ranked: list[Student]) -> list[str]:
 def main() -> None:
     print("malformed lines:")
     students = parse_all(DATA, [])
-    ranked = rank(students, [])
+    # Higher total first, then name.
+    ranked = students.sorted(key=fn(s) => (-s.total, s.name))
     print()
     print(
         join(

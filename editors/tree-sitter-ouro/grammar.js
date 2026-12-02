@@ -29,6 +29,7 @@
  */
 
 const PREC = {
+  lambda: -2,
   conditional: -1,
   or: 1,
   and: 2,
@@ -307,10 +308,26 @@ module.exports = grammar({
       alias($.identifier, $.type_identifier),
       $.generic_type,
       $.none,
+      $.function_type,
+      $.parenthesized_type,
     ),
 
+    /** `fn(A, B) -> R raises E`: `raises` belongs to the nearest `fn`. */
+    function_type: $ => prec.right(seq(
+      'fn',
+      '(',
+      commaSep($._type),
+      ')',
+      '->',
+      field('return_type', $._type),
+      optional(field('raises', $.raises_clause)),
+    )),
+
+    /** `(fn(int) -> int) | None` */
+    parenthesized_type: $ => seq('(', $._type, ')'),
+
     /** `int | None`, `A | B | C`: flat, like the compiler's AST. */
-    union_type: $ => seq($._primary_type, repeat1(seq('|', $._primary_type))),
+    union_type: $ => prec.right(1, seq($._primary_type, repeat1(seq('|', $._primary_type)))),
 
     /** `Name[T, ...]`. */
     generic_type: $ => seq(
@@ -527,6 +544,7 @@ module.exports = grammar({
     // ----- expressions --------------------------------------------------
 
     expression: $ => choice(
+      $.lambda,
       $.conditional_expression,
       $._or_expression,
     ),
@@ -556,6 +574,22 @@ module.exports = grammar({
       $.call,
       $.attribute,
       $.subscript,
+    ),
+
+    /** `fn(x, y: int) -> int => body`; the body extends as far as it can. */
+    lambda: $ => prec.right(PREC.lambda, seq(
+      'fn',
+      '(',
+      commaSep($.lambda_parameter),
+      ')',
+      optional(seq('->', field('return_type', $._type))),
+      '=>',
+      field('body', $.expression),
+    )),
+
+    lambda_parameter: $ => seq(
+      field('name', $.identifier),
+      optional(seq(':', field('type', $._type))),
     ),
 
     /** `then if condition else otherwise` (right-associative). */

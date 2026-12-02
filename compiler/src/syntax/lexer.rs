@@ -48,6 +48,8 @@ pub enum TokenKind {
     Except,
     Raise,
     Raises,
+    /// `fn`: lambdas and function types.
+    Fn,
     /// A Python keyword that Ouro reserves (`while`, `class`, ...). The
     /// parser turns it into a guiding error.
     Reserved(&'static str),
@@ -63,6 +65,8 @@ pub enum TokenKind {
     Colon,
     Dot,
     Arrow,
+    /// `=>`, between a lambda's parameters and its body.
+    FatArrow,
     Assign,
     Plus,
     Minus,
@@ -153,6 +157,7 @@ fn keyword(word: &str) -> Option<TokenKind> {
         "except" => TokenKind::Except,
         "raise" => TokenKind::Raise,
         "raises" => TokenKind::Raises,
+        "fn" => TokenKind::Fn,
         _ => {
             return RESERVED
                 .iter()
@@ -1258,6 +1263,7 @@ impl<'a> Lexer<'a> {
             ('/', Some('/')) => (T::SlashSlash, 2),
             ('-', Some('>')) => (T::Arrow, 2),
             ('=', Some('=')) => (T::EqEq, 2),
+            ('=', Some('>')) => (T::FatArrow, 2),
             ('!', Some('=')) => (T::NotEq, 2),
             ('<', Some('=')) => (T::LtEq, 2),
             ('>', Some('=')) => (T::GtEq, 2),
@@ -1422,6 +1428,25 @@ mod tests {
 
     fn name(s: &str) -> TokenKind {
         T::Name(s.to_string())
+    }
+
+    #[test]
+    fn lambda_tokens() {
+        assert_eq!(
+            kinds("fn(x) => x\n"),
+            vec![
+                T::Fn,
+                T::LParen,
+                name("x"),
+                T::RParen,
+                T::FatArrow,
+                name("x"),
+                T::Newline,
+                T::Eof
+            ]
+        );
+        // `==` and `->` are unaffected.
+        assert_eq!(kinds("a == b -> c\n")[1..4], [T::EqEq, name("b"), T::Arrow]);
     }
 
     #[test]

@@ -742,6 +742,20 @@ impl<'a> Formatter<'a> {
                 let parts: Vec<String> = parts.iter().map(|a| self.type_text(a)).collect();
                 parts.join(" | ")
             }
+            TypeExprKind::Fn {
+                params,
+                ret,
+                raises,
+            } => {
+                let params: Vec<String> = params.iter().map(|a| self.type_text(a)).collect();
+                let mut out = format!("fn({}) -> {}", params.join(", "), self.type_text(ret));
+                if let Some(r) = raises {
+                    let types: Vec<String> = r.types.iter().map(|a| self.type_text(a)).collect();
+                    out += &format!(" raises {}", types.join(" | "));
+                }
+                out
+            }
+            TypeExprKind::Paren(inner) => format!("({})", self.type_text(inner)),
             TypeExprKind::Error => self.slice(t.span).to_string(),
         }
     }
@@ -1191,6 +1205,22 @@ impl<'a> Formatter<'a> {
                 |f, i| f.expr(i, i.span.end),
             ),
             ExprKind::Comprehension { elem, clauses } => self.comprehension(elem, clauses, end),
+            ExprKind::Lambda(l) => {
+                let params: Vec<String> = l
+                    .params
+                    .iter()
+                    .map(|p| match &p.ty {
+                        Some(t) => format!("{}: {}", p.name.name, self.type_text(t)),
+                        None => p.name.name.clone(),
+                    })
+                    .collect();
+                let mut head = format!("fn({})", params.join(", "));
+                if let Some(r) = &l.ret {
+                    head += &format!(" -> {}", self.type_text(r));
+                }
+                head += " => ";
+                Doc::Concat(vec![text(head), self.expr(&l.body, end)])
+            }
             ExprKind::Error => text(self.slice(e.span)),
         }
     }

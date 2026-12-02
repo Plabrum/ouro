@@ -4,7 +4,7 @@ error: `class` doesn't exist in Ouro; data types are declared with `record` and 
  1 | class Point:
    | ^^^^^
 
-error: `lambda` doesn't exist in Ouro; define a function with `def`
+error: `lambda` doesn't exist in Ouro; write `fn(x) => x * 2`
   --> tests/fixtures/fail/syntax_reserved_words.ouro:6:14
    |
  6 |     double = lambda x: x * 2

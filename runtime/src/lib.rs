@@ -307,7 +307,11 @@ impl<T: Clone> List<T> {
         if b.is_empty() {
             return a.clone();
         }
-        a.as_slice().iter().chain(b.as_slice().iter()).cloned().collect()
+        a.as_slice()
+            .iter()
+            .chain(b.as_slice().iter())
+            .cloned()
+            .collect()
     }
 
     /// A new list of `f` applied to each element (the compiler's covariant
@@ -1053,6 +1057,91 @@ pub mod stack_guard {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn list_methods() {
+        let xs = List::from_vec(vec![3i64, 1, 2]);
+        let ok = |f: fn(i64) -> bool| move |x: i64| -> Result<bool, &'static str> { Ok(f(x)) };
+        let doubled = list_map(&xs, &|x| Ok::<_, ()>(x * 2)).unwrap();
+        assert_eq!(doubled.as_slice(), &[6, 2, 4]);
+        let all_kept = list_filter(&xs, &ok(|_| true)).unwrap();
+        assert_eq!(all_kept.as_slice(), &[3, 1, 2]);
+        let big = list_filter(&xs, &ok(|x| x > 1)).unwrap();
+        assert_eq!(big.as_slice(), &[3, 2]);
+        let folded = list_fold(&xs, String::new(), &|acc, x| {
+            Ok::<_, ()>(format!("{acc}{x}"))
+        })
+        .unwrap();
+        assert_eq!(folded, "312");
+        assert_eq!(list_find(&xs, &ok(|x| x < 3)), Ok(Some(1)));
+        assert_eq!(list_find(&xs, &ok(|x| x > 9)), Ok(None));
+        let empty: List<i64> = List::from_vec(vec![]);
+        assert_eq!(list_any(&empty, &ok(|_| true)), Ok(false));
+        assert_eq!(list_all(&empty, &ok(|_| false)), Ok(true));
+        assert_eq!(list_sorted(&xs).as_slice(), &[1, 2, 3]);
+    }
+
+    #[test]
+    fn list_methods_stop_at_the_first_error_or_answer() {
+        let xs = List::from_vec(vec![1i64, 2, 3, 4]);
+        let seen = std::cell::RefCell::new(Vec::new());
+        let r = list_any(&xs, &|x| {
+            seen.borrow_mut().push(x);
+            if x == 3 {
+                Err("boom")
+            } else {
+                Ok(x == 2)
+            }
+        });
+        assert_eq!(r, Ok(true));
+        assert_eq!(*seen.borrow(), vec![1, 2]);
+        seen.borrow_mut().clear();
+        let r = list_find(&xs, &|x| {
+            seen.borrow_mut().push(x);
+            if x == 2 {
+                Err("boom")
+            } else {
+                Ok(false)
+            }
+        });
+        assert_eq!(r, Err("boom"));
+        assert_eq!(*seen.borrow(), vec![1, 2]);
+        let r = list_map(&xs, &|x| if x == 3 { Err(x) } else { Ok(x) });
+        assert_eq!(r.err(), Some(3));
+    }
+
+    #[test]
+    fn sorting_is_stable_and_total() {
+        let words = List::from_vec(
+            vec!["bb", "a", "cc", "d"]
+                .into_iter()
+                .map(Str::from)
+                .collect(),
+        );
+        let by_len = list_sorted_by(&words, &|w: Str| Ok::<_, ()>(w.len() as i64)).unwrap();
+        let got: Vec<&str> = by_len.as_slice().iter().map(|s| &**s).collect();
+        assert_eq!(got, vec!["a", "d", "bb", "cc"]);
+        // Tuple keys compare item by item.
+        let ns = List::from_vec(vec![(2i64, 1i64), (1, 5), (2, 0), (1, 2)]);
+        let sorted = list_sorted_by(&ns, &|p: (i64, i64)| Ok::<_, ()>((p.0, -p.1))).unwrap();
+        assert_eq!(sorted.as_slice(), &[(1, 5), (1, 2), (2, 1), (2, 0)]);
+        // `-0.0` sorts before `0.0`, and `nan` after every number.
+        let fs = List::from_vec(vec![f64::NAN, 1.0, 0.0, -0.0, f64::NEG_INFINITY]);
+        let sorted = list_sorted(&fs);
+        let s = sorted.as_slice();
+        assert_eq!(s[0], f64::NEG_INFINITY);
+        assert!(s[1] == 0.0 && s[1].is_sign_negative());
+        assert!(s[2] == 0.0 && s[2].is_sign_positive());
+        assert_eq!(s[3], 1.0);
+        assert!(s[4].is_nan());
+        // `key` runs once per element, in order, before sorting.
+        let calls = std::cell::RefCell::new(Vec::new());
+        let ns = List::from_vec(vec![3i64, 1, 2]);
+        let _ = list_sorted_by(&ns, &|x| {
+            calls.borrow_mut().push(x);
+            Ok::<_, ()>(x)
+        });
+        assert_eq!(*calls.borrow(), vec![3, 1, 2]);
+    }
     use super::*;
 
     fn f(x: f64) -> String {
@@ -1261,6 +1350,169 @@ macro_rules! nullable_tuples {
     ($(($($t:ident),+))+) => { $(impl<$($t),+> Nullable for ($($t,)+) {})+ };
 }
 nullable_tuples! { (A) (A, B) (A, B, C) (A, B, C, D) (A, B, C, D, E) (A, B, C, D, E, F) (A, B, C, D, E, F, G) (A, B, C, D, E, F, G, H) (A, B, C, D, E, F, G, H, I) (A, B, C, D, E, F, G, H, I, J) (A, B, C, D, E, F, G, H, I, J, K) (A, B, C, D, E, F, G, H, I, J, K, L) }
+
+// ----- functions -------------------------------------------------------------
+
+/// A function value: `Func<dyn Fn(A, B) -> Result<R, crate::__Raised>>`.
+/// Every function value returns a `Result`, whatever it raises. Cloning is an
+/// `Rc` increment.
+pub struct Func<F: ?Sized>(pub Rc<F>);
+
+impl<F: ?Sized> Clone for Func<F> {
+    fn clone(&self) -> Self {
+        Func(self.0.clone())
+    }
+}
+
+impl<F: ?Sized> Nullable for Func<F> {}
+
+/// Sort-key order: total, so a sort never fails.
+pub trait Key {
+    fn key_cmp(&self, other: &Self) -> std::cmp::Ordering;
+}
+
+impl Key for i64 {
+    fn key_cmp(&self, o: &Self) -> std::cmp::Ordering {
+        self.cmp(o)
+    }
+}
+
+/// IEEE total order: `-0.0` before `0.0`, and `nan` after every number.
+impl Key for f64 {
+    fn key_cmp(&self, o: &Self) -> std::cmp::Ordering {
+        self.total_cmp(o)
+    }
+}
+
+impl Key for Str {
+    fn key_cmp(&self, o: &Self) -> std::cmp::Ordering {
+        (**self).cmp(&**o)
+    }
+}
+
+impl Key for Date {
+    fn key_cmp(&self, o: &Self) -> std::cmp::Ordering {
+        self.cmp(o)
+    }
+}
+
+macro_rules! key_tuples {
+    ($(($($t:ident $i:tt),+))+) => {
+        $(impl<$($t: Key),+> Key for ($($t,)+) {
+            fn key_cmp(&self, o: &Self) -> std::cmp::Ordering {
+                std::cmp::Ordering::Equal$(.then_with(|| self.$i.key_cmp(&o.$i)))+
+            }
+        })+
+    };
+}
+key_tuples! {
+    (A 0)
+    (A 0, B 1)
+    (A 0, B 1, C 2)
+    (A 0, B 1, C 2, D 3)
+    (A 0, B 1, C 2, D 3, E 4)
+    (A 0, B 1, C 2, D 3, E 4, F 5)
+    (A 0, B 1, C 2, D 3, E 4, F 5, G 6)
+    (A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7)
+    (A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8)
+    (A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8, J 9)
+    (A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8, J 9, K 10)
+    (A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8, J 9, K 10, L 11)
+}
+
+/// `xs.map(f)`: `f` runs on each element in order; its first error stops the
+/// method.
+pub fn list_map<T: Clone, U, E>(xs: &List<T>, f: &dyn Fn(T) -> Result<U, E>) -> Result<List<U>, E> {
+    let mut out = Vec::with_capacity(xs.as_slice().len());
+    for x in xs.as_slice() {
+        out.push(f(x.clone())?);
+    }
+    Ok(List::from_vec(out))
+}
+
+/// `xs.filter(f)`. A list that keeps every element is shared, not copied.
+pub fn list_filter<T: Clone, E>(
+    xs: &List<T>,
+    f: &dyn Fn(T) -> Result<bool, E>,
+) -> Result<List<T>, E> {
+    let mut out = Vec::new();
+    for x in xs.as_slice() {
+        if f(x.clone())? {
+            out.push(x.clone());
+        }
+    }
+    if out.len() == xs.as_slice().len() {
+        return Ok(xs.clone());
+    }
+    Ok(List::from_vec(out))
+}
+
+/// `xs.fold(init, f)`: `f(acc, x)` for each element in order.
+pub fn list_fold<T: Clone, A, E>(
+    xs: &List<T>,
+    init: A,
+    f: &dyn Fn(A, T) -> Result<A, E>,
+) -> Result<A, E> {
+    let mut acc = init;
+    for x in xs.as_slice() {
+        acc = f(acc, x.clone())?;
+    }
+    Ok(acc)
+}
+
+/// `xs.any(f)`: stops at the first element `f` accepts.
+pub fn list_any<T: Clone, E>(xs: &List<T>, f: &dyn Fn(T) -> Result<bool, E>) -> Result<bool, E> {
+    for x in xs.as_slice() {
+        if f(x.clone())? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// `xs.all(f)`: stops at the first element `f` rejects.
+pub fn list_all<T: Clone, E>(xs: &List<T>, f: &dyn Fn(T) -> Result<bool, E>) -> Result<bool, E> {
+    for x in xs.as_slice() {
+        if !f(x.clone())? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// `xs.find(f)`: the first element `f` accepts.
+pub fn list_find<T: Clone, E>(
+    xs: &List<T>,
+    f: &dyn Fn(T) -> Result<bool, E>,
+) -> Result<Option<T>, E> {
+    for x in xs.as_slice() {
+        if f(x.clone())? {
+            return Ok(Some(x.clone()));
+        }
+    }
+    Ok(None)
+}
+
+/// `xs.sorted()`: a stable sort of the elements themselves.
+pub fn list_sorted<T: Clone + Key>(xs: &List<T>) -> List<T> {
+    let mut v: Vec<T> = xs.as_slice().to_vec();
+    v.sort_by(|a, b| a.key_cmp(b));
+    List::from_vec(v)
+}
+
+/// `xs.sorted(key=f)`: `f` runs once per element, in order, before the
+/// stable sort.
+pub fn list_sorted_by<T: Clone, K: Key, E>(
+    xs: &List<T>,
+    key: &dyn Fn(T) -> Result<K, E>,
+) -> Result<List<T>, E> {
+    let mut keyed: Vec<(K, T)> = Vec::with_capacity(xs.as_slice().len());
+    for x in xs.as_slice() {
+        keyed.push((key(x.clone())?, x.clone()));
+    }
+    keyed.sort_by(|a, b| a.0.key_cmp(&b.0));
+    Ok(keyed.into_iter().map(|(_, x)| x).collect())
+}
 
 /// The `Rc` inside a generated recursive enum or record. It never drops
 /// its contents by itself: the owning wrapper's `Drop` calls [`Link::release`],

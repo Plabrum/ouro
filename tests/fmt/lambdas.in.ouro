@@ -1,0 +1,11 @@
+def adder(n: int)->fn( int )->int:
+    return fn( x )=>x+n
+
+
+def pick(f: (fn(int)->int)|None, g: fn(str)->int  raises  BadNumber) -> int:
+    xs = [1,2,3]
+    ys = xs.map(fn(x:int)->int=>x*2)
+    zs = xs.sorted(key=fn(s)=>(-s,s))
+    nested = fn( a )=>fn( b )=>a+b
+    long = xs.filter(fn(x) => x > 100000000000).map(fn(x) => x * 20000000000).fold(0, fn(acc, x) => acc + x)
+    return 1

@@ -21,12 +21,14 @@ ouro run examples/grades/main.ouro
   the right `ParseError`.
 - Matching a list's shape (`case [name, a, b, c]`, `case [first, *rest]`).
 - List comprehensions with `if`, `sum`, `len`, `join`.
+- `students.sorted(key=fn(s) => (-s.total, s.name))` for the ranking (a
+  lambda and a tuple key).
 - f-string format specs (`<18`, `>8`, `>2`) for alignment.
 
 ## What was awkward
 
-- **Ranking** (JC-014): no sort, so `insert` and `rank` are an insertion sort
-  by hand (about 20 lines with the comparison). Request 033-grades-ranking.
+- **Ranking** (JC-014) used to be a hand-written insertion sort; OURO-7
+  replaced it with `sorted(key=...)`.
 - **One decimal place and `"#" * n`** (JC-017, JC-018) were awkward until
   `{x:.1f}` and `str * int` landed: averages are now `float`s printed with
   `.1f`, and bars are `"#" * n`. Letter grades are still computed from the

@@ -18,6 +18,8 @@
 
 mod contracts;
 mod errors;
+mod lambdas;
+mod lists;
 
 /// JC-018.
 const REPEAT_NOTE: &str = "`*` repeats a `str` by an `int`: `\"-\" * 20`";
@@ -30,7 +32,9 @@ use crate::sema::flow;
 use crate::sema::resolve::{
     did_you_mean, Builtin, FuncId, Item, LocalId, LocalKind, Res, Resolution,
 };
-use crate::sema::types::{is_subtype, join, optional, subst_raises, DefId, Type, TypeParamId};
+use crate::sema::types::{
+    is_subtype, join, optional, same, subst_raises, DefId, Type, TypeParamId,
+};
 use crate::sema::Srcs;
 use crate::span::Span;
 use crate::syntax::ast::*;
@@ -224,6 +228,8 @@ pub enum Access {
     ContractConst(DefId, usize),
     /// `X.descriptor` of a `posting X`.
     Descriptor(DefId),
+    /// `Record.method` used as a function value: the method.
+    Method(FuncId),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -254,6 +260,26 @@ pub enum CallKind {
     /// `rule.hook(args)`, `X.hook(args)` (a default `X` doesn't override)
     /// or `Self.hook(args)`: the call goes through the contract value.
     Hook,
+    /// `f(x)` where `f` is a function value (a local, a field, a call
+    /// result).
+    FnValue,
+    /// `xs.map(f)` and the other list methods.
+    ListMethod(ListMethod),
+}
+
+/// The methods of `list[T]`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListMethod {
+    Map,
+    Filter,
+    Fold,
+    /// `xs.sorted()`
+    Sorted,
+    /// `xs.sorted(key=f)`
+    SortedBy,
+    Any,
+    All,
+    Find,
 }
 
 /// What a member name refers to: a field name in an access, a constructor
@@ -403,6 +429,15 @@ impl Typed {
             Type::Optional(inner) => optional(self.erase(inner)),
             Type::List(inner) => Type::List(Box::new(self.erase(inner))),
             Type::Tuple(ts) => Type::Tuple(ts.iter().map(|t| self.erase(t)).collect()),
+            Type::Fn {
+                params,
+                ret,
+                raises,
+            } => Type::Fn {
+                params: params.iter().map(|t| self.erase(t)).collect(),
+                ret: Box::new(self.erase(ret)),
+                raises: raises.clone(),
+            },
             _ => t.clone(),
         }
     }
@@ -504,6 +539,9 @@ struct Pending<'e> {
     /// The parameter's type, mentioning generic parameters.
     pat: Type,
     ctx: PendingCtx,
+    /// A lambda: synthesized in `finish_infer`, with a parameter type that
+    /// the other arguments have determined by then.
+    lambda: bool,
 }
 
 enum PendingCtx {
@@ -597,6 +635,15 @@ impl<'e> Infer<'e> {
             Type::Optional(t) | Type::List(t) => self.mentions(t),
             Type::Tuple(ts) => ts.iter().any(|t| self.mentions(t)),
             Type::Named(_, _, args) => args.iter().any(|t| self.mentions(t)),
+            Type::Fn {
+                params,
+                ret,
+                raises,
+            } => params
+                .iter()
+                .chain([&**ret])
+                .chain(raises)
+                .any(|t| self.mentions(t)),
             _ => false,
         }
     }
@@ -629,6 +676,23 @@ impl<'e> Infer<'e> {
                 for (p, h) in ps.iter().zip(hs) {
                     self.seed(p, h);
                 }
+            }
+            (
+                Type::Fn {
+                    params: pp,
+                    ret: pr,
+                    ..
+                },
+                Type::Fn {
+                    params: hp,
+                    ret: hr,
+                    ..
+                },
+            ) if pp.len() == hp.len() => {
+                for (p, h) in pp.iter().zip(hp) {
+                    self.seed(p, h);
+                }
+                self.seed(pr, hr);
             }
             (Type::Named(i, _, pa), Type::Named(j, _, ha)) if i == j && pa.len() == ha.len() => {
                 for (p, h) in pa.iter().zip(ha) {
@@ -699,7 +763,71 @@ impl<'e> Infer<'e> {
                 }
                 Ok(())
             }
+            (
+                Type::Fn {
+                    params: pp,
+                    ret: pr,
+                    raises: praises,
+                },
+                Type::Fn {
+                    params: fp,
+                    ret: fr,
+                    raises: fraises,
+                },
+            ) if pp.len() == fp.len() => {
+                for (p, f) in pp.iter().zip(fp) {
+                    self.unify(p, f, at)?;
+                }
+                self.unify(pr, fr, at)?;
+                let vars: Vec<&Type> = praises
+                    .iter()
+                    .filter(|t| matches!(t, Type::Param(id, _) if self.is_param(*id)))
+                    .collect();
+                let left: Vec<&Type> = fraises
+                    .iter()
+                    .filter(|t| !t.is_error() && !praises.contains(t))
+                    .collect();
+                match vars.len() {
+                    0 => {}
+                    1 => {
+                        let target = left.first().map_or(Type::None, |t| (*t).clone());
+                        self.bind_raises(vars[0], &target, at)?;
+                    }
+                    _ if left.is_empty() => {
+                        for v in vars {
+                            self.bind_raises(v, &Type::None, at)?;
+                        }
+                    }
+                    _ => {}
+                }
+                Ok(())
+            }
             _ => Ok(()),
+        }
+    }
+
+    /// Bind an error parameter of a function type to what its argument
+    /// raises. `None` (raises nothing) gives way to a real error type.
+    fn bind_raises(&mut self, var: &Type, t: &Type, at: Span) -> Result<(), Box<Conflict>> {
+        let Type::Param(id, _) = var else {
+            return Ok(());
+        };
+        match self.bound.iter_mut().find(|b| b.id == *id) {
+            None => {
+                self.bound.push(Bound {
+                    id: *id,
+                    ty: t.clone(),
+                    at: Some(at),
+                });
+                Ok(())
+            }
+            Some(b) if b.ty == Type::None => {
+                b.ty = t.clone();
+                b.at = Some(at);
+                Ok(())
+            }
+            Some(_) if *t == Type::None => Ok(()),
+            Some(_) => self.unify(var, t, at),
         }
     }
 }
@@ -762,6 +890,15 @@ enum Ctx<'a> {
     Annotation(Span),
     /// The index in `xs[i]`.
     Index,
+    /// An argument of a call through a function value.
+    ValueArg {
+        callee: &'a str,
+        index: usize,
+    },
+    /// The body of a lambda whose result type is known.
+    LambdaBody {
+        ret_span: Option<Span>,
+    },
 }
 
 struct Checker<'a> {
@@ -1374,6 +1511,9 @@ impl Checker<'_> {
                 Type::Float => {
                     d = d.with_note("`float` isn't `Eq`, because `nan == nan` is false");
                 }
+                _ if contains_fn(&f.ty) => {
+                    d = d.with_note(FN_EQ_NOTE);
+                }
                 Type::Named(r, rn, ..) if self.typed.record(*r).is_some() => {
                     d = d.with_note(format!(
                         "`{rn}` doesn't implement `Eq`; declare it as `record {rn} implements Eq:`"
@@ -1419,6 +1559,9 @@ impl Checker<'_> {
             match inner {
                 Type::Float => {
                     d = d.with_note("`float` isn't `Eq`, because `nan == nan` is false");
+                }
+                _ if contains_fn(&f.ty) => {
+                    d = d.with_note(FN_EQ_NOTE);
                 }
                 Type::Named(r, rn, ..) if self.typed.record(*r).is_some() => {
                     d = d.with_note(format!(
@@ -1665,6 +1808,23 @@ impl Checker<'_> {
         match &t.kind {
             TypeExprKind::Error => Type::Error,
             TypeExprKind::None => Type::None,
+            TypeExprKind::Paren(inner) => self.lower(inner, quiet),
+            TypeExprKind::Fn {
+                params,
+                ret,
+                raises,
+            } => {
+                let ps: Vec<Type> = params.iter().map(|p| self.lower(p, quiet)).collect();
+                let r = self.lower(ret, quiet);
+                let rs = match raises {
+                    Some(r) => self.lower_raises(r, quiet).0,
+                    None => Vec::new(),
+                };
+                if ps.iter().any(Type::is_error) || r.is_error() {
+                    return Type::Error;
+                }
+                Type::func(ps, r, rs)
+            }
             TypeExprKind::Name { name, args } => {
                 match name.name.as_str() {
                     "list" | "tuple" => return self.lower_container(t, name, args, quiet),
@@ -2371,7 +2531,8 @@ impl Checker<'_> {
                 | Access::Variant(..)
                 | Access::Date(_)
                 | Access::ContractConst(..)
-                | Access::Descriptor(_) => None,
+                | Access::Descriptor(_)
+                | Access::Method(_) => None,
             },
             _ => None,
         }
@@ -2601,6 +2762,17 @@ impl Checker<'_> {
                     .with_label(*span, "expected because of this annotation");
             }
             Ctx::Index => d = d.with_primary_label("a list index must be an `int`"),
+            Ctx::ValueArg { callee, index } => {
+                d = d.with_primary_label(format!(
+                    "argument {index} of `{callee}` must be `{expected}`"
+                ));
+            }
+            Ctx::LambdaBody { ret_span } => {
+                d = d.with_primary_label(format!("the lambda must return `{expected}`"));
+                if let Some(span) = ret_span {
+                    d = d.with_label(*span, "return type declared here");
+                }
+            }
         }
         if let Type::Optional(inner) = found {
             if is_subtype(inner, expected) {
@@ -2726,6 +2898,7 @@ impl Checker<'_> {
                 Type::Str
             }
             ExprKind::Name(name) => self.name(e, name),
+            ExprKind::Lambda(l) => self.lambda(e, l),
             ExprKind::Paren(inner) => self.synth(inner),
             ExprKind::Call { func, args } => self.call(e, func, args),
             ExprKind::Field { base, name } => {
@@ -2943,14 +3116,7 @@ impl Checker<'_> {
                 self.err(d);
                 Type::Error
             }
-            Some(Res::Func(_)) => {
-                self.err(
-                    Diagnostic::error(span, "functions can't be used as values yet").with_note(
-                        format!("`{name}` is a function; call it with `{name}(...)`"),
-                    ),
-                );
-                Type::Error
-            }
+            Some(Res::Func(f)) => self.func_value(span, f, name),
             Some(Res::Value(f)) => self.value_type(f),
             Some(Res::Ctor(id, i)) => {
                 let info = self.typed.enum_info(id).expect("an enum");
@@ -2975,9 +3141,11 @@ impl Checker<'_> {
             }
             Some(Res::Builtin(b)) => {
                 self.err(
-                    Diagnostic::error(span, "functions can't be used as values yet").with_note(
-                        format!("`{name}` is a {}; call it with `{name}(...)`", b.kind()),
-                    ),
+                    Diagnostic::error(
+                        span,
+                        format!("`{name}` is a {}, which can't be used as a value", b.kind()),
+                    )
+                    .with_note(format!("wrap it in a lambda: `fn(x) => {name}(x)`")),
                 );
                 Type::Error
             }
@@ -3172,6 +3340,8 @@ impl Checker<'_> {
                         d = d.with_note("`float` values can't be compared for equality, because `nan == nan` is false");
                     } else if contains_float(&elem) {
                         d = d.with_note("`float` values can't be compared for equality, because `nan == nan` is false, so lists and tuples holding them can't be either");
+                    } else if contains_fn(&elem) {
+                        d = d.with_note(FN_EQ_NOTE);
                     } else if matches!(elem.without_none(), Type::Named(id, ..) if self.typed.contract(*id).is_some())
                     {
                         d = d.with_note(
@@ -3226,6 +3396,8 @@ impl Checker<'_> {
                     );
                     if contains_float(&j) {
                         d = d.with_note("`float` values can't be compared for equality, because `nan == nan` is false, so lists and tuples holding them can't be either");
+                    } else if contains_fn(&j) {
+                        d = d.with_note(FN_EQ_NOTE);
                     } else if matches!(j.without_none(), Type::Named(id, ..) if self.typed.contract(*id).is_some())
                     {
                         d = d.with_note(
@@ -3591,7 +3763,7 @@ impl Checker<'_> {
         );
         if matches!(name, "max" | "min") && kw.name == "key" {
             d.with_note(format!(
-                "to pick by a field, compute the field in a comprehension, e.g. `{name}([p.age for p in people])`, or write a short recursive function"
+                "to pick by a field, sort by it with `xs.sorted(key=fn(p) => p.age)`, or compute the field in a comprehension, e.g. `{name}([p.age for p in people])`"
             ))
         } else {
             d
@@ -3844,37 +4016,21 @@ impl Checker<'_> {
             Some(Res::Value(f)) => {
                 let t = self.value_type(f);
                 self.typed.expr_types.insert(func.span, t.clone());
-                if !t.is_error() {
-                    self.err(Diagnostic::error(
-                        func.span,
-                        format!("{} is `{t}`, not a function", self.describe(func)),
-                    ));
-                }
-                self.synth_args(args);
-                Type::Error
+                self.call_typed(call, func, t.clone(), args, |c| {
+                    format!("{} is `{t}`, not a function", c.describe(func))
+                })
             }
-            Some(Res::Local(id)) => {
-                let t = self.typed.local_types[id.0 as usize].clone();
-                self.typed.expr_types.insert(func.span, t.clone());
-                if !t.is_error() {
-                    self.err(Diagnostic::error(
-                        func.span,
-                        format!("{} is `{t}`, not a function", self.describe(func)),
-                    ));
-                }
-                self.synth_args(args);
-                Type::Error
+            Some(Res::Local(_)) => {
+                let t = self.synth(func);
+                self.call_typed(call, func, t.clone(), args, |c| {
+                    format!("{} is `{t}`, not a function", c.describe(func))
+                })
             }
             None => {
                 let t = self.synth(func);
-                if !t.is_error() {
-                    self.err(Diagnostic::error(
-                        func.span,
-                        format!("{} value can't be called", article(&t)),
-                    ));
-                }
-                self.synth_args(args);
-                Type::Error
+                self.call_typed(call, func, t.clone(), args, |_| {
+                    format!("{} value can't be called", article(&t))
+                })
             }
         }
     }
@@ -4016,7 +4172,9 @@ impl Checker<'_> {
                 // An empty list takes its type from the instantiated
                 // parameter, so it can't be synthesized yet.
                 let hint = inf.hint(&p.ty);
-                let found = (!self.needs_expected(value)).then(|| self.synth_with(value, hint));
+                let lambda = is_lambda(value);
+                let found =
+                    (!lambda && !self.needs_expected(value)).then(|| self.synth_with(value, hint));
                 if let Some(found) = &found {
                     if !self.unify_arg(inf, &p.ty, found, value) {
                         return;
@@ -4030,6 +4188,7 @@ impl Checker<'_> {
                         func: fname.to_string(),
                         param: p.clone(),
                     },
+                    lambda,
                 });
             }
             _ => self.check(
@@ -4095,7 +4254,24 @@ impl Checker<'_> {
     /// known, each argument must fit its instantiated parameter, and `Eq`
     /// bounds must hold. Returns the type arguments in declaration order,
     /// or `None` after an error.
-    fn finish_infer(&mut self, inf: Infer, call: &Expr, what: &str) -> Option<Vec<Type>> {
+    fn finish_infer(&mut self, mut inf: Infer, call: &Expr, what: &str) -> Option<Vec<Type>> {
+        // Lambdas wait for the other arguments to determine their parameter
+        // types.
+        for i in 0..inf.pending.len() {
+            if !inf.pending[i].lambda {
+                continue;
+            }
+            let expr = inf.pending[i].expr;
+            let pat = inf.pending[i].pat.clone();
+            let hint = if inf.saw_error {
+                Type::Error
+            } else {
+                inf.hint(&pat)
+            };
+            let found = self.synth_with(expr, hint);
+            self.unify_arg(&mut inf, &pat, &found, expr);
+            inf.pending[i].found = Some(found);
+        }
         let map = inf.map();
         let mut args = Vec::new();
         let mut missing = None;
@@ -4159,6 +4335,9 @@ impl Checker<'_> {
                 match t.without_none() {
                     Type::Float => {
                         d = d.with_note("`float` isn't `Eq`, because `nan == nan` is false");
+                    }
+                    _ if contains_fn(t) => {
+                        d = d.with_note(FN_EQ_NOTE);
                     }
                     Type::Named(r, rn, ..) if self.declared_eq(*r) => {
                         d = d.with_note(format!(
@@ -5030,6 +5209,9 @@ impl Checker<'_> {
                 };
             }
         }
+        if let Some(t) = self.method_value(e, base, name) {
+            return t;
+        }
         let bt = self.synth(base);
         let n = &name.name;
         match &bt {
@@ -5068,7 +5250,9 @@ impl Checker<'_> {
                                 name.span,
                                 format!("`{n}` is a method; call it with `{b}.{n}(...)`"),
                             )
-                            .with_note("methods can't be used as values yet"),
+                            .with_note(format!(
+                                "to pass it as a function, write `{tname}.{n}`, which takes the `{tname}` first"
+                            )),
                         );
                         return Type::Error;
                     }
@@ -5181,6 +5365,9 @@ impl Checker<'_> {
         match t {
             Type::Optional(i) | Type::List(i) => self.nests(i),
             Type::Tuple(ts) => ts.iter().find_map(|t| self.nests(t)),
+            Type::Fn { params, ret, .. } => {
+                params.iter().chain([&**ret]).find_map(|t| self.nests(t))
+            }
             Type::Named(id, _, args) => {
                 if let Some(found) = args.iter().find_map(|a| self.nests(a)) {
                     return Some(found);
@@ -5351,6 +5538,7 @@ impl Checker<'_> {
         args: &[Arg],
     ) -> Type {
         self.typed.expr_types.insert(callee.span, Type::Error);
+        let call_hint = self.cur_hint.take();
         let n = &name.name;
         let sb = strip_parens(base);
         if let (ExprKind::Name(_), Some(Res::Builtin(Builtin::Date))) =
@@ -5397,10 +5585,10 @@ impl Checker<'_> {
         if let Some(id) = on_type {
             if self.typed.enum_info(id).is_some() {
                 self.typed.expr_types.insert(base.span, Type::Error);
-                let hint = self.cur_hint.take();
-                return self.variant_call(call, id, name, args, hint, None);
+                return self.variant_call(call, id, name, args, call_hint, None);
             }
         }
+        let mut inst: Vec<Type> = Vec::new();
         let (id, receiver) = match on_type {
             Some(id) => {
                 self.typed.expr_types.insert(base.span, Type::Error);
@@ -5413,11 +5601,23 @@ impl Checker<'_> {
                         self.synth_args(args);
                         return Type::Error;
                     }
+                    Type::List(elem) => {
+                        let elem = (**elem).clone();
+                        return self.list_method(call, callee, base, &elem, name, args, call_hint);
+                    }
+                    Type::Optional(inner) if matches!(**inner, Type::List(_)) => {
+                        self.might_be_none(base, &bt);
+                        self.synth_args(args);
+                        return Type::Error;
+                    }
                     Type::Named(id, _, targs) if self.typed.contract(*id).is_some() => {
                         let (id, targs) = (*id, targs.clone());
                         return self.hook_call(call, base, name, args, id, &targs);
                     }
-                    Type::Named(id, ..) if self.typed.record(*id).is_some() => (*id, true),
+                    Type::Named(id, _, targs) if self.typed.record(*id).is_some() => {
+                        inst = targs.clone();
+                        (*id, true)
+                    }
                     Type::Optional(inner) if matches!(**inner, Type::Named(..)) => {
                         self.might_be_none(base, &bt);
                         self.synth_args(args);
@@ -5465,6 +5665,26 @@ impl Checker<'_> {
             self.typed
                 .member_refs
                 .insert(name.span, MemberRef::Field(id, i));
+            // A field holding a function is called like one.
+            if receiver {
+                let map = self.typed.types[id.0 as usize].instance(&inst);
+                let fty = self.typed.record(id).unwrap().fields[i].ty.subst(&map);
+                if matches!(fty.without_none(), Type::Fn { .. }) {
+                    if self.typed.record(id).unwrap().fields[i].private
+                        && !self.in_file_of(id, name.span)
+                    {
+                        self.private_member(id, name, "field");
+                    }
+                    self.typed
+                        .accesses
+                        .insert(callee.span, Access::Field(id, i));
+                    let t = self.narrowed(callee).unwrap_or(fty);
+                    self.typed.expr_types.insert(callee.span, t.clone());
+                    return self.call_typed(call, callee, t.clone(), args, |_| {
+                        format!("`{n}` is `{t}`, not a function")
+                    });
+                }
+            }
             let b = self.short(base, "x");
             let read = if receiver {
                 format!("; read it without parentheses: `{b}.{n}`")
@@ -5729,7 +5949,8 @@ impl Checker<'_> {
                         match infer {
                             Some(inf) if field.ty.has_params() => {
                                 let hint = inf.hint(&field.ty);
-                                let found = (!self.needs_expected(&a.value))
+                                let lambda = is_lambda(&a.value);
+                                let found = (!lambda && !self.needs_expected(&a.value))
                                     .then(|| self.synth_with(&a.value, hint));
                                 if let Some(found) = &found {
                                     if !self.unify_arg(inf, &field.ty, found, &a.value) {
@@ -5745,6 +5966,7 @@ impl Checker<'_> {
                                         record: rname.to_string(),
                                         field: field.clone(),
                                     },
+                                    lambda,
                                 });
                             }
                             _ => self.check(
@@ -6244,6 +6466,11 @@ fn is_constant(e: &Expr) -> bool {
     }
 }
 
+/// A lambda, maybe in parentheses.
+fn is_lambda(e: &Expr) -> bool {
+    matches!(strip_parens(e).kind, ExprKind::Lambda(_))
+}
+
 fn strip_parens(e: &Expr) -> &Expr {
     match &e.kind {
         ExprKind::Paren(inner) => strip_parens(inner),
@@ -6255,6 +6482,19 @@ fn strip_parens(e: &Expr) -> &Expr {
 fn is_empty_list(e: &Expr) -> bool {
     matches!(&strip_parens(e).kind, ExprKind::List(items) if items.is_empty())
 }
+
+/// Whether a function type is inside `t`.
+fn contains_fn(t: &Type) -> bool {
+    match t {
+        Type::Fn { .. } => true,
+        Type::Optional(t) | Type::List(t) => contains_fn(t),
+        Type::Tuple(ts) => ts.iter().any(contains_fn),
+        Type::Named(_, _, args) => args.iter().any(contains_fn),
+        _ => false,
+    }
+}
+
+const FN_EQ_NOTE: &str = "functions can't be compared: there is no way to tell whether two functions do the same thing; compare the results of calling them instead";
 
 fn contains_float(t: &Type) -> bool {
     match t {
@@ -7651,5 +7891,284 @@ def multi(n: int) -> int raises Bad | Oops:
             errs("contract Source:\n    def read(n: int) -> int\n\nmodule Raiser implements Source:\n    def read(n: int) -> int raises Oops:\n        raise Oops(message=\"x\")\n"),
             ["`Raiser.read` can raise `Oops`, which `Source.read` doesn't declare"]
         );
+    }
+
+    // ----- functions as values --------------------------------------------
+
+    const FNS: &str = "record Student:\n    name: str\n    total: float\n\n    def average(self) -> float:\n        return self.total / 2.0\n\nrecord Oops:\n    message: str\n\ndef inc(x: int) -> int:\n    return x + 1\n\ndef boom(x: int) -> int raises Oops:\n    raise Oops(message=\"x\")\n\ndef first[T](xs: list[T]) -> T | None:\n    return xs.find(fn(x) => True)\n\n";
+
+    fn fns(body: &str) -> Vec<String> {
+        diags(&format!("{FNS}{body}"))
+    }
+
+    fn fns_ok(body: &str) {
+        let d = fns(body);
+        assert!(d.is_empty(), "{d:?}\n{body}");
+    }
+
+    #[test]
+    fn lambdas_take_their_types_from_the_context() {
+        fns_ok("def f() -> int:\n    g: fn(int) -> int = fn(x) => x + 1\n    return g(1)\n");
+        fns_ok("def twice(g: fn(int) -> int, x: int) -> int:\n    return g(g(x))\ndef f() -> int:\n    return twice(fn(x) => x * 2, 3)\n");
+        fns_ok("def f() -> fn(int) -> int:\n    return fn(x) => x + 1\n");
+        fns_ok("def f(xs: list[int]) -> list[int]:\n    return xs.map(fn(x) => x + 1)\n");
+        // Written types, and a declared result.
+        fns_ok("def f() -> int:\n    g = fn(x: int) -> int => x + 1\n    return g(1)\n");
+        // A result that coerces.
+        fns_ok("def f() -> int | None:\n    g = fn(x: int) -> int | None => x\n    return g(1)\n");
+        assert_eq!(
+            fns("def f() -> int:\n    g = fn(x) => x + 1\n    return g(1)\n"),
+            ["can't tell the type of the lambda parameter `x`"]
+        );
+        assert_eq!(
+            fns("def f() -> None:\n    g: fn(int) -> int = fn(x: str) => 1\n"),
+            ["`x` is declared `str`, but this function is called with `int`"]
+        );
+        assert_eq!(
+            fns("def f() -> None:\n    g: fn(int) -> int = fn(x, y) => x\n"),
+            ["this lambda takes 2 parameters, but `fn(int) -> int` takes 1"]
+        );
+        assert_eq!(
+            fns("def f() -> None:\n    g: int = fn(x: int) => x\n"),
+            ["expected `int`, found a function"]
+        );
+        assert_eq!(
+            fns("def f() -> None:\n    g: fn(int) -> int = fn(x) => \"a\"\n"),
+            ["expected `int`, found `str`"]
+        );
+    }
+
+    #[test]
+    fn lambda_parameters_follow_the_binding_rules() {
+        assert_eq!(
+            fns("def f(s: int) -> list[int]:\n    return [1].map(fn(s) => s)\n"),
+            ["`s` is already bound"]
+        );
+        // `_` binds nothing, and parameters are never reported unused.
+        fns_ok("def f() -> list[int]:\n    return [1, 2].map(fn(_) => 0)\n");
+        fns_ok("def f() -> list[int]:\n    return [1, 2].map(fn(x) => 0)\n");
+    }
+
+    #[test]
+    fn lambdas_infer_what_they_raise() {
+        fns_ok(
+            "def f(xs: list[int]) -> list[int] raises Oops:\n    return xs.map(fn(x) => boom(x))\n",
+        );
+        fns_ok("def f(xs: list[int]) -> list[int] raises Oops:\n    return xs.map(boom)\n");
+        // A list method raises what its callback raises: nothing here.
+        fns_ok("def f(xs: list[int]) -> list[int]:\n    return xs.map(fn(x) => x + 1)\n");
+        assert_eq!(
+            fns("def f(xs: list[int]) -> list[int]:\n    return xs.map(boom)\n"),
+            ["`xs.map` can raise `Oops`, which `f` doesn't declare"]
+        );
+        assert_eq!(
+            fns("def f(xs: list[int]) -> list[int]:\n    return xs.map(fn(x) => boom(x))\n"),
+            ["`xs.map` can raise `Oops`, which `f` doesn't declare"]
+        );
+        // Where a function type is expected, the lambda may raise only what it allows.
+        assert_eq!(
+            fns("def call(f: fn(int) -> int) -> int:\n    return f(1)\ndef g() -> int:\n    return call(fn(x) => boom(x))\n"),
+            ["`boom` can raise `Oops`, which `fn(int) -> int` doesn't allow"]
+        );
+        fns_ok("def call(f: fn(int) -> int raises Oops) -> int raises Oops:\n    return f(1)\ndef g() -> int raises Oops:\n    return call(fn(x) => boom(x))\n");
+        // Raising less is fine.
+        fns_ok("def call(f: fn(int) -> int raises Oops) -> int raises Oops:\n    return f(1)\ndef g() -> int raises Oops:\n    return call(inc)\n");
+        assert_eq!(
+            fns("def call(f: fn(int) -> int) -> int:\n    return f(1)\ndef g() -> int:\n    return call(boom)\n"),
+            ["expected `fn(int) -> int`, found `fn(int) -> int raises Oops`"]
+        );
+        // Calling a function value that raises.
+        assert_eq!(
+            fns("def call(f: fn(int) -> int raises Oops) -> int:\n    return f(1)\n"),
+            ["`f` can raise `Oops`, which `call` doesn't declare"]
+        );
+    }
+
+    #[test]
+    fn functions_and_methods_are_values() {
+        fns_ok("def f(xs: list[Student]) -> list[float]:\n    return xs.map(Student.average)\n");
+        fns_ok("def f() -> list[int]:\n    return [1].map(inc)\n");
+        fns_ok("def f() -> fn(int) -> int:\n    return inc\n");
+        assert_eq!(
+            fns("def f() -> None:\n    g = first\n"),
+            ["`first` is generic, so it can't be used as a value yet"]
+        );
+        assert_eq!(
+            fns("def f() -> None:\n    g = len\n"),
+            ["`len` is a built-in function, which can't be used as a value"]
+        );
+        let d = fns("def f(s: Student) -> None:\n    g = s.average\n");
+        assert_eq!(d, ["`average` is a method; call it with `s.average(...)`"]);
+    }
+
+    #[test]
+    fn function_values_are_called_by_position() {
+        fns_ok("def f(g: fn(int) -> int) -> int:\n    return g(1)\n");
+        fns_ok("def adder(n: int) -> fn(int) -> int:\n    return fn(x) => x + n\ndef f() -> int:\n    return adder(1)(2)\n");
+        fns_ok(
+            "record R:\n    check: fn(int) -> bool\ndef f(r: R) -> bool:\n    return r.check(1)\n",
+        );
+        fns_ok("def f(g: (fn(int) -> int) | None) -> int:\n    if g is not None:\n        return g(1)\n    return 0\n");
+        assert_eq!(
+            fns("def f(g: fn(int) -> int) -> int:\n    return g(1, 2)\n"),
+            ["`g` takes 1 argument, but 2 were given"]
+        );
+        assert_eq!(
+            fns("def f(g: fn(int) -> int) -> int:\n    return g(x=1)\n"),
+            ["a function value takes its arguments by position"]
+        );
+        assert_eq!(
+            fns("def f(g: fn(int) -> int) -> int:\n    return g(\"a\")\n"),
+            ["expected `int`, found `str`"]
+        );
+        assert_eq!(
+            fns("def f(g: (fn(int) -> int) | None) -> int:\n    return g(1)\n"),
+            ["`g` might be `None`"]
+        );
+        assert_eq!(
+            fns("def f(n: int) -> int:\n    return n(1)\n"),
+            ["`n` is `int`, not a function"]
+        );
+    }
+
+    #[test]
+    fn function_values_are_not_eq() {
+        assert_eq!(
+            fns("def f() -> bool:\n    return inc == inc\n"),
+            ["`==` doesn't work on `fn(int) -> int`"]
+        );
+        assert_eq!(
+            fns("def f() -> bool:\n    return inc in [inc]\n"),
+            ["`in` needs an `Eq` element type, but `list[fn(int) -> int]` isn't `Eq`"]
+        );
+        assert_eq!(
+            fns("def f() -> None:\n    print(inc)\n"),
+            ["a `fn(int) -> int` value can't be printed"]
+        );
+    }
+
+    #[test]
+    fn list_method_types() {
+        let t = typed(&format!(
+            "{FNS}def f(xs: list[int]) -> None:\n    a = xs.map(fn(x) => float(x))\n    b = xs.filter(fn(x) => x > 1)\n    c = xs.fold(\"\", fn(acc, x) => acc + str(x))\n    d = xs.sorted()\n    e = xs.sorted(key=fn(x) => -x)\n    g = xs.any(fn(x) => x > 1)\n    h = xs.all(fn(x) => x > 1)\n    i = xs.find(fn(x) => x > 1)\n    print(len(a) + len(b) + len(d) + len(e))\n    print(c)\n    print(g and h)\n    print(i)\n"
+        ));
+        let ty = |name: &str| {
+            let i = t.res.locals.iter().position(|l| l.name == name).unwrap();
+            t.local_types[i].to_string()
+        };
+        assert_eq!(ty("a"), "list[float]");
+        assert_eq!(ty("b"), "list[int]");
+        assert_eq!(ty("c"), "str");
+        assert_eq!(ty("d"), "list[int]");
+        assert_eq!(ty("e"), "list[int]");
+        assert_eq!(ty("g"), "bool");
+        assert_eq!(ty("h"), "bool");
+        assert_eq!(ty("i"), "int | None");
+    }
+
+    #[test]
+    fn list_method_errors() {
+        let body = |m: &str| {
+            format!("def f(xs: list[int], ss: list[Student]) -> None:\n    r = {m}\n    print(r)\n")
+        };
+        assert_eq!(
+            fns(&body("xs.filter(fn(x) => x + 1)")),
+            [
+                "expected `bool`, found `int`",
+                "a `list[int]` value can't be printed"
+            ]
+        );
+        assert_eq!(
+            fns(&body("ss.sorted(key=fn(s) => s)")),
+            ["`sorted` can't order keys of type `Student`"]
+        );
+        assert_eq!(
+            fns(&body("xs.sorted(fn(x) => x)")),
+            ["`sorted` takes its key by name: `xs.sorted(key=...)`"]
+        );
+        assert_eq!(
+            fns(&body("xs.sorted(key=fn(x) => x, reverse=True)")),
+            ["`sorted` has no parameter named `reverse`"]
+        );
+        assert_eq!(
+            fns(&body("ss.sorted()")),
+            ["`sorted()` can't order `Student` values; pass `key=`"]
+        );
+        assert_eq!(
+            fns(&body("xs.sort()")),
+            ["a `list[int]` has no method `sort`"]
+        );
+        assert_eq!(
+            fns(&body("xs.fold(fn(a, x) => a)")),
+            ["`fold` takes 2 arguments (a starting value and a function), but 1 was given"]
+        );
+        assert_eq!(
+            fns(&body("xs.map(3)")),
+            ["`map` takes a function, but this is `int`"]
+        );
+        assert_eq!(
+            fns(&body("xs.map(Student.average)")),
+            ["`map` calls this function with a `int`, but it takes a `Student`"]
+        );
+        // Ordered key types.
+        fns_ok("newtype Rank = int\ndef f(xs: list[int]) -> None:\n    a = xs.sorted(key=fn(x) => (x, \"a\", 1.5, Rank(x)))\n    print(len(a))\n");
+        assert_eq!(
+            fns("def f(xs: list[int]) -> None:\n    a = xs.sorted(key=fn(x) => x > 1)\n    print(len(a))\n"),
+            ["`sorted` can't order keys of type `bool`"]
+        );
+        assert_eq!(
+            fns("def f(xs: list[int | None]) -> None:\n    a = xs.sorted()\n    print(len(a))\n"),
+            ["`sorted()` can't order `int | None` values; pass `key=`"]
+        );
+    }
+
+    #[test]
+    fn fold_takes_its_accumulator_from_the_expected_type() {
+        fns_ok("def f(xs: list[int]) -> int | None:\n    best: int | None = xs.fold(None, fn(acc, x) => x)\n    return best\n");
+        // Without one it is the starting value's type.
+        assert_eq!(
+            fns("def f(xs: list[int]) -> None:\n    best = xs.fold(None, fn(acc, x) => x)\n    print(len(xs))\n"),
+            ["expected `None`, found `int`"]
+        );
+        fns_ok(
+            "def f(xs: list[float]) -> float:\n    return xs.fold(0.0, fn(acc, x) => acc + x)\n",
+        );
+    }
+
+    #[test]
+    fn generic_functions_take_function_arguments() {
+        let g = "def apply_all[T, U](xs: list[T], g: fn(T) -> U) -> list[U]:\n    return xs.map(g)\ndef try_all[E](xs: list[int], g: fn(int) -> int raises E) -> list[int] raises E:\n    return xs.map(g)\n";
+        // The lambda's parameter type comes from the other argument.
+        fns_ok(&format!(
+            "{g}def f() -> list[str]:\n    return apply_all([1, 2], fn(x) => str(x))\n"
+        ));
+        // `E` is `None` for a callback that raises nothing, so no `raises`.
+        fns_ok(&format!(
+            "{g}def f() -> list[int]:\n    return try_all([1], fn(x) => x + 1)\n"
+        ));
+        fns_ok(&format!(
+            "{g}def f() -> list[int] raises Oops:\n    return try_all([1], boom)\n"
+        ));
+        assert_eq!(
+            fns(&format!(
+                "{g}def f() -> list[int]:\n    return try_all([1], boom)\n"
+            )),
+            ["`try_all` can raise `Oops`, which `f` doesn't declare"]
+        );
+        // Nothing determines `T`.
+        assert_eq!(
+            fns(&format!(
+                "{g}def f() -> None:\n    a = apply_all([], fn(x) => 1)\n    print(len(a))\n"
+            )),
+            ["can't tell the type of the lambda parameter `x`"]
+        );
+    }
+
+    #[test]
+    fn lambdas_at_the_top_level() {
+        fns_ok("DOUBLE: fn(int) -> int = fn(x) => x * 2\ndef f() -> int:\n    return DOUBLE(2)\n");
+        fns_ok("DOUBLE = fn(x: int) => x * 2\ndef f() -> int:\n    return DOUBLE(2)\n");
+        // A top-level lambda may raise: the error is part of its type.
+        fns_ok("BAD = fn(x: int) => boom(x)\n");
     }
 }

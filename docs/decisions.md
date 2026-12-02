@@ -273,19 +273,96 @@ Examples kept needing this: sorting records by a field (`grades`, `report`,
 - No automatic currying or partial application. A lambda covers it:
   `fn(x) => add(1, x)`.
 
+**Decided** (2026-12-01, OURO-7, settling what was proposed)
+
+- **List methods.** `xs.map(f)`, `xs.filter(f)`, `xs.fold(init, f)`,
+  `xs.sorted()`, `xs.sorted(key=f)`, `xs.any(f)`, `xs.all(f)` and
+  `xs.find(f)`. Each returns a new value and leaves `xs` alone. `str` and the
+  other built-in types still have no methods.
+  - `map(f: fn(T) -> U) -> list[U]`, `filter(f: fn(T) -> bool) -> list[T]`,
+    `any`/`all(f: fn(T) -> bool) -> bool` (`False`/`True` on an empty list),
+    `find(f: fn(T) -> bool) -> T | None` (the first match).
+  - `fold(init: A, f: fn(A, T) -> A) -> A`. The starting value comes first,
+    because it fixes the accumulator's type, and the callback takes
+    `(acc, x)` in the same order: `xs.fold(0.0, fn(acc, x) => acc + x)`.
+    When the call has an expected type (`total: float = xs.fold(...)`), that
+    is `A`; otherwise `A` is the type of `init`.
+  - `sorted(key=f)` sorts by `f`'s result, `sorted()` by the elements
+    themselves. `key` is keyword-only, as in Python. The sort is stable, so
+    elements with equal keys keep their order. There is no `reverse=`:
+    negate a number (`key=fn(s) => -s.total`) or use a tuple key.
+  - Callbacks run in list order, once per element. `any`, `all` and `find`
+    stop at the first element that decides the answer. `sorted` calls `key`
+    once per element before sorting. An error raised by a callback stops
+    the method at once and propagates.
+  - On a `list[T | None]`, `find` returns `T | None` and can't tell "no
+    match" from a matching `None` (as with `xs[i]`); `filter` doesn't
+    narrow, so `[x for x in xs if x is not None]` is still how to drop
+    `None`s.
+- **Ordered types (`Ord`).** Sort keys (and `sorted()` elements) must be
+  ordered: `int`, `float`, `str`, `Date`, a newtype of `int`, `float` or
+  `str`, and tuples of ordered types (compared item by item). `bool`,
+  optionals, records, enums, lists, functions and type parameters are not.
+  `float` keys sort by IEEE total order, so a sort never fails: `-0.0`
+  before `0.0`, and `nan` after every number. There is no `T: Ord` bound
+  yet.
+- **Lambda return types.** A lambda may declare its result:
+  `fn(s: Student) -> float => s.total`. The body is checked against it. A
+  lambda never writes `raises` (see below); `fn(x) -> int raises E => ...`
+  is an error.
+- **`raises` on function types.** A function type carries its errors:
+  `fn(A) -> R raises E1 | E2`. The clause belongs to the nearest `fn`, like
+  `| None` in its result: `fn(str) -> int | None raises BadNumber`. In a
+  `def`'s return type that means `def f() -> fn() -> int raises E:` returns
+  a function that raises `E`; for an `f` that itself raises, parenthesize:
+  `def f() -> (fn() -> int) raises E:`. Parentheses also make an optional
+  function: `(fn(int) -> int) | None`.
+  - A lambda's `raises` is inferred from its body. That is the one place
+    `raises` is inferred, because a lambda has no signature line to write
+    it on. Where a function type is expected, a lambda may raise any part of
+    that type's set and has exactly the expected type.
+  - `fn(A) -> R raises S` is accepted where `fn(A) -> R raises T` is
+    expected when `S` is a subset of `T` (raising less is fine). Parameter
+    and result types must match exactly; wrap a function in a lambda to
+    convert (`fn(x) => f(x)` turns `fn(int) -> int` into
+    `fn(int) -> int | None` where that is expected).
+  - The list methods are generic over the callback's errors: a call raises
+    exactly what its callback raises, so `xs.map(parse)` raises what `parse`
+    raises and `xs.map(fn(x) => x + 1)` raises nothing. Your own functions
+    get the same with an error type parameter (OURO-4):
+    `def apply[E](f: fn(int) -> int raises E, x: int) -> int raises E`;
+    `E` is inferred from the argument's set (`None` when it raises nothing),
+    and is one type, not a union.
+- **What is a function value.** A top-level `def` (by name, or `mod.f`), a
+  method as `Record.method` (unbound: it takes the record as its first
+  argument, so `students.map(Student.average)` works), and a lambda. Not
+  yet: generic `def`s, bound methods (`s.average` without a call), built-ins
+  (`len`), contract hooks, enum cases, and methods of generic records; each
+  is an error that suggests a lambda such as `fn(x) => len(x)`.
+- **Calling a function value** is `f(x, y)`: positional arguments only,
+  because a function type has no parameter names. A record field of a
+  function type is called the same way: `rule.check(x)`.
+- **Function values are not `Eq`.** `==`, `!=`, `in` and a `T: Eq` argument
+  reject them (and lists, tuples and records holding them). They can't be
+  printed or formatted either.
+- **Lambda parameters follow the binding rules.** They can't shadow a name
+  in scope (`fn(s) => ...` inside a function with a local `s` is an error),
+  `_` binds nothing, and they are never reported as unused.
+- A top-level value that refers to itself, even inside a lambda, is still a
+  dependency cycle. Write a `def` for a recursive function.
+- **Lowering.** A function value is `ouro_rt::Func<dyn Fn(A, B) ->
+  Result<R, __Raised>>`, an `Rc` of a closure. Every function value returns
+  a `Result`, whatever its `raises`, so a smaller `raises` set and an error
+  parameter at `None` need no adapter; a call whose set is empty unwraps the
+  `Ok`. A lambda is a `move` closure that owns clones of the locals it uses
+  (an `Rc` increment at most; bindings are immutable, so there is nothing to
+  keep in sync). A `def` used as a value is wrapped in a closure that calls
+  it. The list methods are runtime functions that take the callback as
+  `&dyn Fn` and return a `Result`, so a callback's error leaves the method
+  with `?` and then follows the usual failing-call lowering.
+
 **Proposed**
 
-- The list methods: `map`, `filter`, `fold(init, fn(acc, x) => ...)`,
-  `sorted(key=...)`, `any`, `all`, and `find` (returns `T | None`). `sorted`
-  keys must be `Ord`, and tuples of `Ord` types are `Ord`.
-- A lambda may declare its return type: `fn(s: Student) -> float => s.total`.
-- **`raises`.** A function type carries its errors: `fn(A) -> R raises E`. A
-  lambda's `raises` set is inferred from its body. That is the one place
-  `raises` is inferred, because a lambda has no signature line to write it
-  on. The list methods are generic over the callback's errors, so
-  `xs.map(parse)` raises what `parse` raises (built on the error type
-  parameters from OURO-4).
-- Function values are not `Eq`. Comparing two functions is a compile error.
 - Later, only if people ask to chain their own functions: UFCS (`x.f(y)` means
   `f(x, y)`) or a `|>` pipe.
 

@@ -163,6 +163,7 @@ fn check_nesting(src: &str, module: &Module) -> Vec<Diagnostic> {
                             .chain(args.iter().map(|a| &a.value))
                             .collect(),
                         ExprKind::List(items) | ExprKind::Tuple(items) => items.iter().collect(),
+                        ExprKind::Lambda(l) => vec![&l.body],
                         ExprKind::Comprehension { elem, clauses } => std::iter::once(&**elem)
                             .chain(clauses.iter().map(|c| match c {
                                 CompClause::For { iter, .. } => iter,
@@ -252,7 +253,7 @@ fn reserved_message(word: &str) -> String {
         "class" => {
             "`class` doesn't exist in Ouro; data types are declared with `record` and `enum`".into()
         }
-        "lambda" => "`lambda` doesn't exist in Ouro; define a function with `def`".into(),
+        "lambda" => "`lambda` doesn't exist in Ouro; write `fn(x) => x * 2`".into(),
         "global" | "nonlocal" => {
             format!("`{word}` doesn't exist in Ouro; bindings are immutable, so pass values as arguments and return new ones")
         }
@@ -1728,8 +1729,158 @@ impl<'a> Parser<'a> {
                     span: self.since(t.span.start),
                 })
             }
+            T::Fn => self.nested(|p| p.fn_type()),
+            T::LParen => {
+                let open = self.bump();
+                let inner = self.nested(|p| p.type_expr())?;
+                self.expect(&T::RParen, "`)` after the parenthesized type")?;
+                Ok(TypeExpr {
+                    kind: TypeExprKind::Paren(Box::new(inner)),
+                    span: self.since(open.span.start),
+                })
+            }
             _ => Err(self.expected("a type")),
         }
+    }
+
+    /// `fn(A, B) -> R raises E`: the `fn` is the current token. The result
+    /// is a full type, so `| None` belongs to it, and `raises` goes to the
+    /// nearest `fn`.
+    fn fn_type(&mut self) -> PResult<TypeExpr> {
+        let fn_tok = self.bump();
+        self.expect(&T::LParen, "`(` after `fn` in a function type")?;
+        let mut params = Vec::new();
+        while !self.at(&T::RParen) {
+            params.push(self.type_expr()?);
+            if !self.eat(&T::Comma) && !self.at(&T::RParen) {
+                return Err(self.expected("`,` or `)` in the function type"));
+            }
+        }
+        self.bump();
+        self.expect(
+            &T::Arrow,
+            "`->` and a result type after `fn(...)`, as in `fn(int) -> int`",
+        )?;
+        let ret = self.type_expr()?;
+        let raises = if self.at(&T::Raises) {
+            Some(self.raises_clause()?)
+        } else {
+            None
+        };
+        Ok(TypeExpr {
+            kind: TypeExprKind::Fn {
+                params,
+                ret: Box::new(ret),
+                raises,
+            },
+            span: self.since(fn_tok.span.start),
+        })
+    }
+
+    /// `fn(x, y: T) -> R => body`: the `fn` is the current token.
+    fn lambda(&mut self) -> PResult<Expr> {
+        let fn_tok = self.bump();
+        self.expect(&T::LParen, "`(` after `fn`")?;
+        let mut params = Vec::new();
+        while !self.at(&T::RParen) {
+            let T::Name(n) = self.peek().clone() else {
+                return Err(self.expected("a parameter name"));
+            };
+            let name_tok = self.bump();
+            let name = Ident {
+                name: n,
+                span: name_tok.span,
+            };
+            let ty = if self.eat(&T::Colon) {
+                Some(self.type_expr()?)
+            } else {
+                None
+            };
+            params.push(Param {
+                span: self.since(name.span.start),
+                name,
+                ty,
+            });
+            if !self.eat(&T::Comma) && !self.at(&T::RParen) {
+                return Err(self.expected("`,` or `)` in the parameter list"));
+            }
+        }
+        self.bump();
+        let mut ret = None;
+        if self.at(&T::Arrow) {
+            if self.fat_arrow_follows() {
+                self.bump();
+                ret = Some(self.type_expr()?);
+                if self.at(&T::Raises) {
+                    let r = self.raises_clause()?;
+                    if !self.line_has_lexer_error() && !self.in_unclosed(r.span.start) {
+                        self.diags.push(
+                            Diagnostic::error(
+                                r.span,
+                                "a lambda's `raises` is inferred from its body",
+                            )
+                            .with_primary_label("remove this"),
+                        );
+                    }
+                }
+            } else {
+                let arrow = self.bump();
+                if !self.line_has_lexer_error() && !self.in_unclosed(arrow.span.start) {
+                    self.diags.push(
+                        Diagnostic::error(arrow.span, "a lambda's body comes after `=>`, not `->`")
+                            .with_primary_label("write `=>` here")
+                            .with_note(
+                                "`->` comes before a return type, as in `fn(x: int) -> int => x + 1`",
+                            ),
+                    );
+                }
+                let body = self.expr()?;
+                return Ok(Expr {
+                    span: fn_tok.span.to(body.span),
+                    kind: ExprKind::Lambda(Box::new(Lambda {
+                        params,
+                        ret: None,
+                        body,
+                        fn_span: fn_tok.span,
+                    })),
+                });
+            }
+        }
+        self.expect(&T::FatArrow, "`=>` and the body of the lambda")?;
+        let body = self.expr()?;
+        Ok(Expr {
+            span: fn_tok.span.to(body.span),
+            kind: ExprKind::Lambda(Box::new(Lambda {
+                params,
+                ret,
+                body,
+                fn_span: fn_tok.span,
+            })),
+        })
+    }
+
+    /// With the current token a `->` after a lambda's parameters: whether a
+    /// `=>` follows on this expression's level (so a return type is there).
+    fn fat_arrow_follows(&self) -> bool {
+        let mut depth = 0usize;
+        let mut i = self.pos + 1;
+        while let Some(t) = self.tokens.get(i) {
+            match &t.kind {
+                T::FatArrow if depth == 0 => return true,
+                T::LParen | T::LBracket | T::LBrace => depth += 1,
+                T::RParen | T::RBracket | T::RBrace => {
+                    if depth == 0 {
+                        return false;
+                    }
+                    depth -= 1;
+                }
+                T::Comma if depth == 0 => return false,
+                T::Newline | T::Eof => return false,
+                _ => {}
+            }
+            i += 1;
+        }
+        false
     }
 
     // ----- blocks and statements ----------------------------------------
@@ -2900,6 +3051,9 @@ impl<'a> Parser<'a> {
     // ----- expressions --------------------------------------------------
 
     fn expr(&mut self) -> PResult<Expr> {
+        if self.at(&T::Fn) {
+            return self.nested(|p| p.lambda());
+        }
         let then = self.or_expr()?;
         if !self.at(&T::If) {
             return Ok(then);
@@ -3232,6 +3386,13 @@ impl<'a> Parser<'a> {
                 self.bump();
                 return self.nested(|p| p.list_or_comprehension(span.start));
             }
+            T::Fn => {
+                self.error_at(
+                    span,
+                    "a lambda can't be an operand here; put it in parentheses: `(fn(x) => ...)`",
+                );
+                return Err(Recover);
+            }
             T::Error if span.is_empty() => return Err(Recover),
             T::Error => ExprKind::Error,
             T::Reserved(w) => {
@@ -3521,6 +3682,10 @@ mod tests {
                 }
                 s + ")"
             }
+            ExprKind::Lambda(l) => {
+                let ps: Vec<&str> = l.params.iter().map(|p| p.name.name.as_str()).collect();
+                format!("(fn ({}) {})", ps.join(" "), sexpr(&l.body))
+            }
             ExprKind::Error => "<error>".into(),
         }
     }
@@ -3558,6 +3723,107 @@ mod tests {
         }
         ifs += &format!("{}pass\n", " ".repeat(5001));
         assert_eq!(messages(&ifs), too_deep);
+    }
+
+    #[test]
+    fn lambdas() {
+        assert_eq!(expr_of("fn(x) => x + 1"), "(fn (x) (+ x 1))");
+        assert_eq!(expr_of("fn() => 1"), "(fn () 1)");
+        assert_eq!(expr_of("fn(a: int, b) => a"), "(fn (a b) a)");
+        // The body extends as far as it can.
+        assert_eq!(expr_of("fn(x) => a if c else b"), "(fn (x) (if c a b))");
+        assert_eq!(expr_of("fn(x) => fn(y) => x"), "(fn (x) (fn (y) x))");
+        assert_eq!(expr_of("f(fn(x) => x, 1)"), "(call f (fn (x) x) 1)");
+        assert_eq!(
+            expr_of("[fn(x) => x, fn(y) => y]"),
+            "(list (fn (x) x) (fn (y) y))"
+        );
+        assert_eq!(
+            expr_of("xs.sorted(key=fn(s) => s.n)"),
+            "(call (. xs sorted) key=(fn (s) (. s n)))"
+        );
+        assert_eq!(expr_of("(fn(x) => x)(1)"), "(call (paren (fn (x) x)) 1)");
+        // A return type before `=>`.
+        let m = parse_ok("def f() -> None:\n    g = fn(x: int) -> int | None => x\n");
+        let StmtKind::Let { value, .. } = &m.decls[0].body.as_ref().unwrap().stmts[0].kind else {
+            panic!()
+        };
+        let ExprKind::Lambda(l) = &value.kind else {
+            panic!()
+        };
+        assert!(matches!(
+            l.ret.as_ref().unwrap().kind,
+            TypeExprKind::Union(_)
+        ));
+    }
+
+    #[test]
+    fn lambda_mistakes() {
+        assert_eq!(
+            messages("def f() -> None:\n    g = fn(s) -> s.total\n"),
+            vec!["a lambda's body comes after `=>`, not `->`"]
+        );
+        assert_eq!(
+            messages("def f() -> None:\n    g = fn(s) -> g(s)\n    h = 1\n"),
+            vec!["a lambda's body comes after `=>`, not `->`"]
+        );
+        assert_eq!(
+            messages("def f() -> None:\n    g = fn(x: int) -> int raises E => x\n"),
+            vec!["a lambda's `raises` is inferred from its body"]
+        );
+        assert_eq!(
+            messages("def f() -> None:\n    g = 1 + fn(x) => x\n"),
+            vec!["a lambda can't be an operand here; put it in parentheses: `(fn(x) => ...)`"]
+        );
+        assert!(messages("def f() -> None:\n    g = fn x => x\n")[0].contains("expected `(`"));
+    }
+
+    #[test]
+    fn function_types() {
+        let ret = |src: &str| {
+            let m = parse_ok(src);
+            m.decls[0].ret.clone().unwrap()
+        };
+        // The result is a full type: `| None` belongs to it.
+        let t = ret("def f() -> fn(int) -> int | None:\n    pass\n");
+        let TypeExprKind::Fn {
+            params,
+            ret: result,
+            raises,
+        } = &t.kind
+        else {
+            panic!("{t:?}")
+        };
+        assert_eq!(params.len(), 1);
+        assert!(matches!(result.kind, TypeExprKind::Union(_)));
+        assert!(raises.is_none());
+        // `raises` belongs to the nearest `fn`.
+        let m = parse_ok("def f() -> fn() -> int raises E:\n    pass\n");
+        let d = &m.decls[0];
+        assert!(d.raises.is_none());
+        assert!(matches!(
+            &d.ret.as_ref().unwrap().kind,
+            TypeExprKind::Fn {
+                raises: Some(_),
+                ..
+            }
+        ));
+        // Parentheses make it the def's own.
+        let m = parse_ok("def f() -> (fn() -> int) raises E:\n    pass\n");
+        let d = &m.decls[0];
+        assert!(d.raises.is_some());
+        assert!(matches!(
+            &d.ret.as_ref().unwrap().kind,
+            TypeExprKind::Paren(_)
+        ));
+        // An optional function.
+        let t = ret("def f() -> (fn(int) -> int) | None:\n    pass\n");
+        let TypeExprKind::Union(parts) = &t.kind else {
+            panic!("{t:?}")
+        };
+        assert!(matches!(parts[0].kind, TypeExprKind::Paren(_)));
+        assert!(messages("def f(g: fn(int)) -> None:\n    pass\n")[0]
+            .starts_with("expected `->` and a result type after `fn(...)`"));
     }
 
     #[test]

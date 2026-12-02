@@ -249,6 +249,14 @@ pub enum TypeExprKind {
     None,
     /// `A | B | ...`, flattened left to right.
     Union(Vec<TypeExpr>),
+    /// `fn(A, B) -> R raises E`
+    Fn {
+        params: Vec<TypeExpr>,
+        ret: Box<TypeExpr>,
+        raises: Option<Raises>,
+    },
+    /// `( T )`, kept so the formatter can preserve parentheses.
+    Paren(Box<TypeExpr>),
     Error,
 }
 
@@ -595,6 +603,16 @@ impl CompClause {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct Lambda {
+    /// `ty: None` means "inferred". A `_` parameter binds nothing.
+    pub params: Vec<Param>,
+    pub ret: Option<TypeExpr>,
+    pub body: Expr,
+    /// The `fn` keyword.
+    pub fn_span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum ExprKind {
     Int(i64),
     Float(f64),
@@ -644,6 +662,8 @@ pub enum ExprKind {
         cond: Box<Expr>,
         otherwise: Box<Expr>,
     },
+    /// `fn(x, y: T) -> R => body`
+    Lambda(Box<Lambda>),
     /// An expression that failed to parse (already reported). Later stages
     /// give it an unknown type and report nothing more about it.
     Error,

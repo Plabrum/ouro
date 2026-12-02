@@ -34,6 +34,9 @@
 (parameter
   name: (identifier) @variable.parameter)
 
+(lambda_parameter
+  name: (identifier) @variable.parameter)
+
 (keyword_argument
   name: (identifier) @variable.parameter)
 
@@ -158,6 +161,7 @@
 ; Keywords
 
 "def" @keyword.function
+"fn" @keyword.function
 "property" @keyword.function
 ["record" "newtype" "type" "enum" "contract" "module"] @keyword.type
 "posting" @keyword
@@ -179,7 +183,7 @@
 [
   "+" "-" "*" "/" "//" "%" "**"
   "==" "!=" "<" "<=" ">" ">="
-  "=" "->" "|"
+  "=" "->" "=>" "|"
 ] @operator
 
 ["(" ")" "[" "]"] @punctuation.bracket

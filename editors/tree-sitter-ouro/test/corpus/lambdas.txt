@@ -1,0 +1,177 @@
+================================================================================
+A lambda in a call
+================================================================================
+
+def main() -> None:
+    ys = xs.map(fn(x) => x * 2)
+
+--------------------------------------------------------------------------------
+
+(module
+  (function_definition
+    (identifier)
+    (parameters)
+    (none)
+    (block
+      (binding
+        (identifier)
+        (call
+          (attribute
+            (identifier)
+            (identifier))
+          (argument_list
+            (lambda
+              (lambda_parameter
+                (identifier))
+              (binary_operator
+                (identifier)
+                (integer)))))))))
+
+================================================================================
+A typed lambda with a return type and a conditional body
+================================================================================
+
+def main() -> None:
+    f = fn(a: int, b: int) -> int => a if a > b else b
+
+--------------------------------------------------------------------------------
+
+(module
+  (function_definition
+    (identifier)
+    (parameters)
+    (none)
+    (block
+      (binding
+        (identifier)
+        (lambda
+          (lambda_parameter
+            (identifier)
+            (type_identifier))
+          (lambda_parameter
+            (identifier)
+            (type_identifier))
+          (type_identifier)
+          (conditional_expression
+            (identifier)
+            (comparison_operator
+              (identifier)
+              (identifier))
+            (identifier)))))))
+
+================================================================================
+A lambda as a keyword argument, and a nested lambda
+================================================================================
+
+def main() -> None:
+    ys = xs.sorted(key=fn(s) => (s.a, s.b))
+    add = fn(x) => fn(y) => x + y
+
+--------------------------------------------------------------------------------
+
+(module
+  (function_definition
+    (identifier)
+    (parameters)
+    (none)
+    (block
+      (binding
+        (identifier)
+        (call
+          (attribute
+            (identifier)
+            (identifier))
+          (argument_list
+            (keyword_argument
+              (identifier)
+              (lambda
+                (lambda_parameter
+                  (identifier))
+                (tuple
+                  (attribute
+                    (identifier)
+                    (identifier))
+                  (attribute
+                    (identifier)
+                    (identifier))))))))
+      (binding
+        (identifier)
+        (lambda
+          (lambda_parameter
+            (identifier))
+          (lambda
+            (lambda_parameter
+              (identifier))
+            (binary_operator
+              (identifier)
+              (identifier))))))))
+
+================================================================================
+A function type with raises
+================================================================================
+
+def apply(f: fn(str) -> int raises BadNumber, s: str) -> int raises BadNumber:
+    return f(s)
+
+--------------------------------------------------------------------------------
+
+(module
+  (function_definition
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (function_type
+          (type_identifier)
+          (type_identifier)
+          (raises_clause
+            (type_identifier))))
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (raises_clause
+      (type_identifier))
+    (block
+      (return_statement
+        (call
+          (identifier)
+          (argument_list
+            (identifier)))))))
+
+================================================================================
+A function type with an optional result and a parenthesized optional function
+================================================================================
+
+def f(a: fn(int) -> int | None, b: (fn(int) -> int) | None) -> list[fn() -> int]:
+    return []
+
+--------------------------------------------------------------------------------
+
+(module
+  (function_definition
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (function_type
+          (type_identifier)
+          (union_type
+            (type_identifier)
+            (none))))
+      (parameter
+        (identifier)
+        (union_type
+          (parenthesized_type
+            (function_type
+              (type_identifier)
+              (type_identifier)))
+          (none))))
+    (generic_type
+      (type_identifier)
+      (type_arguments
+        (function_type
+          (type_identifier))))
+    (block
+      (return_statement
+        (list)))))

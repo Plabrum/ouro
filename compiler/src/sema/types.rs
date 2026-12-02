@@ -56,6 +56,14 @@ pub enum Type {
     Named(DefId, Arc<str>, Vec<Type>),
     /// A generic parameter, with its name for messages.
     Param(TypeParamId, Arc<str>),
+    /// `fn(A, B) -> R raises E`. `raises` is kept sorted and deduplicated
+    /// (build it with [`Type::func`]); `None` never appears in it.
+    /// `Type::Error` in `raises` means "not known yet" (an inference hole).
+    Fn {
+        params: Vec<Type>,
+        ret: Box<Type>,
+        raises: Vec<Type>,
+    },
     /// Unknown, because of an error that has already been reported (a syntax
     /// error node, an unknown name, ...). It is compatible with everything,
     /// so no further diagnostics follow from it.
@@ -86,6 +94,25 @@ pub fn optional(t: Type) -> Type {
 }
 
 impl Type {
+    /// A function type: `None` drops out of `raises`, duplicates collapse
+    /// and the set is sorted, so equal sets compare equal. An `Error` (a hole)
+    /// stays.
+    pub fn func(params: Vec<Type>, ret: Type, raises: Vec<Type>) -> Type {
+        let mut r: Vec<Type> = Vec::new();
+        for t in raises {
+            if matches!(t, Type::None) || r.contains(&t) {
+                continue;
+            }
+            r.push(t);
+        }
+        r.sort_by_key(|t| (t.def_id(), t.to_string()));
+        Type::Fn {
+            params,
+            ret: Box::new(ret),
+            raises: r,
+        }
+    }
+
     pub fn is_error(&self) -> bool {
         matches!(self, Type::Error)
     }
@@ -97,6 +124,15 @@ impl Type {
             Type::Optional(t) | Type::List(t) => t.is_closed(),
             Type::Tuple(ts) => ts.iter().all(Type::is_closed),
             Type::Named(_, _, args) => args.iter().all(Type::is_closed),
+            Type::Fn {
+                params,
+                ret,
+                raises,
+            } => params
+                .iter()
+                .chain([&**ret])
+                .chain(raises)
+                .all(Type::is_closed),
             _ => true,
         }
     }
@@ -108,6 +144,12 @@ impl Type {
             Type::Tuple(ts) | Type::Named(_, _, ts) => {
                 ts.iter().map(Type::depth).max().unwrap_or(0)
             }
+            Type::Fn { params, ret, .. } => params
+                .iter()
+                .chain([&**ret])
+                .map(Type::depth)
+                .max()
+                .unwrap_or(0),
             _ => 0,
         }
     }
@@ -142,7 +184,7 @@ impl Type {
     ) -> bool {
         match self {
             Type::Int | Type::Str | Type::Bool | Type::Date | Type::None | Type::Error => true,
-            Type::Float => false,
+            Type::Float | Type::Fn { .. } => false,
             Type::Optional(t) | Type::List(t) => t.is_eq(named, param),
             Type::Tuple(ts) => ts.iter().all(|t| t.is_eq(named, param)),
             // Conditional `Eq`: `Page[T]` is `Eq` when `T` is.
@@ -170,6 +212,15 @@ impl Type {
             Type::Named(id, n, args) => {
                 Type::Named(*id, n.clone(), args.iter().map(|t| t.subst(map)).collect())
             }
+            Type::Fn {
+                params,
+                ret,
+                raises,
+            } => Type::func(
+                params.iter().map(|t| t.subst(map)).collect(),
+                ret.subst(map),
+                raises.iter().map(|t| t.subst(map)).collect(),
+            ),
             _ => self.clone(),
         }
     }
@@ -200,6 +251,10 @@ impl Type {
             Type::List(t) => t.collapses_at(map, in_arg),
             Type::Tuple(ts) => ts.iter().any(|t| t.collapses_at(map, in_arg)),
             Type::Named(_, _, args) => args.iter().any(|t| t.collapses_at(map, true)),
+            Type::Fn { params, ret, .. } => params
+                .iter()
+                .chain([&**ret])
+                .any(|t| t.collapses_at(map, true)),
             _ => false,
         }
     }
@@ -211,6 +266,15 @@ impl Type {
             Type::Optional(t) | Type::List(t) => t.mentions(p),
             Type::Tuple(ts) => ts.iter().any(|t| t.mentions(p)),
             Type::Named(_, _, args) => args.iter().any(|t| t.mentions(p)),
+            Type::Fn {
+                params,
+                ret,
+                raises,
+            } => params
+                .iter()
+                .chain([&**ret])
+                .chain(raises)
+                .any(|t| t.mentions(p)),
             _ => false,
         }
     }
@@ -237,6 +301,15 @@ impl Type {
             Type::Optional(t) | Type::List(t) => t.has_params(),
             Type::Tuple(ts) => ts.iter().any(Type::has_params),
             Type::Named(_, _, args) => args.iter().any(Type::has_params),
+            Type::Fn {
+                params,
+                ret,
+                raises,
+            } => params
+                .iter()
+                .chain([&**ret])
+                .chain(raises)
+                .any(Type::has_params),
             _ => false,
         }
     }
@@ -249,6 +322,11 @@ impl Type {
             _ => false,
         }
     }
+}
+
+/// Equality that tolerates `Error`: each is a subtype of the other.
+pub fn same(a: &Type, b: &Type) -> bool {
+    is_subtype(a, b) && is_subtype(b, a)
 }
 
 /// `s <: t`: a value of type `s` may be used where `t` is expected.
@@ -265,6 +343,25 @@ pub fn is_subtype(s: &Type, t: &Type) -> bool {
         (Type::List(a), Type::List(b)) => is_subtype(a, b),
         (Type::Tuple(a), Type::Tuple(b)) => {
             a.len() == b.len() && a.iter().zip(b).all(|(a, b)| is_subtype(a, b))
+        }
+        // Parameters and result must match exactly (their Rust types
+        // differ otherwise); raising less is fine.
+        (
+            Type::Fn {
+                params: pa,
+                ret: ra,
+                raises: sa,
+            },
+            Type::Fn {
+                params: pb,
+                ret: rb,
+                raises: sb,
+            },
+        ) => {
+            pa.len() == pb.len()
+                && pa.iter().zip(pb).all(|(a, b)| same(a, b))
+                && same(ra, rb)
+                && (sb.contains(&Type::Error) || sa.iter().all(|e| e.is_error() || sb.contains(e)))
         }
         _ => false,
     }
@@ -288,6 +385,24 @@ pub fn join(a: &Type, b: &Type) -> Option<Type> {
         (Type::None, t) | (t, Type::None) => Some(optional(t.clone())),
         (Type::Optional(x), y) | (y, Type::Optional(x)) => join(x, y).map(optional),
         (Type::List(x), Type::List(y)) => Some(Type::List(Box::new(join(x, y)?))),
+        (
+            Type::Fn {
+                params: pa,
+                ret: ra,
+                raises: sa,
+            },
+            Type::Fn {
+                params: pb,
+                ret: rb,
+                raises: sb,
+            },
+        ) if pa.len() == pb.len() && pa.iter().zip(pb).all(|(a, b)| same(a, b)) && same(ra, rb) => {
+            Some(Type::func(
+                pa.clone(),
+                (**ra).clone(),
+                sa.iter().chain(sb).cloned().collect(),
+            ))
+        }
         (Type::Tuple(xs), Type::Tuple(ys)) if xs.len() == ys.len() => Some(Type::Tuple(
             xs.iter()
                 .zip(ys)
@@ -307,7 +422,37 @@ impl fmt::Display for Type {
             Type::Str => f.write_str("str"),
             Type::Date => f.write_str("Date"),
             Type::None => f.write_str("None"),
+            Type::Optional(t) if matches!(**t, Type::Fn { .. }) => write!(f, "({t}) | None"),
             Type::Optional(t) => write!(f, "{t} | None"),
+            Type::Fn {
+                params,
+                ret,
+                raises,
+            } => {
+                f.write_str("fn(")?;
+                for (i, t) in params.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{t}")?;
+                }
+                let shown: Vec<&Type> = raises.iter().filter(|t| !t.is_error()).collect();
+                if !shown.is_empty() && matches!(**ret, Type::Fn { .. }) {
+                    write!(f, ") -> ({ret})")?;
+                } else {
+                    write!(f, ") -> {ret}")?;
+                }
+                if !shown.is_empty() {
+                    f.write_str(" raises ")?;
+                    for (i, t) in shown.iter().enumerate() {
+                        if i > 0 {
+                            f.write_str(" | ")?;
+                        }
+                        write!(f, "{t}")?;
+                    }
+                }
+                Ok(())
+            }
             Type::List(t) => write!(f, "list[{t}]"),
             Type::Tuple(ts) => {
                 f.write_str("tuple[")?;
@@ -450,6 +595,46 @@ mod tests {
         assert!(!Type::List(Box::new(Type::Float)).is_eq(&|_| false, &np));
         assert!(!Type::Tuple(vec![Type::Int, Type::Float]).is_eq(&|_| false, &np));
         assert!(!Type::List(Box::new(Type::Int)).is_printable());
+    }
+
+    #[test]
+    fn function_types() {
+        let e1 = Type::Named(DefId(1), "E1".into(), Vec::new());
+        let e2 = Type::Named(DefId(2), "E2".into(), Vec::new());
+        let f = |raises: Vec<Type>| Type::func(vec![Type::Int], Type::Str, raises);
+        // Raising less is fine; parameters and results are invariant.
+        assert!(is_subtype(&f(vec![]), &f(vec![e1.clone()])));
+        assert!(is_subtype(
+            &f(vec![e1.clone()]),
+            &f(vec![e2.clone(), e1.clone()])
+        ));
+        assert!(!is_subtype(&f(vec![e1.clone()]), &f(vec![])));
+        assert!(!is_subtype(&f(vec![e1.clone()]), &f(vec![e2.clone()])));
+        assert!(is_subtype(&f(vec![e1.clone()]), &f(vec![Type::Error])));
+        let g = Type::func(vec![Type::Int], opt(Type::Str), vec![]);
+        assert!(!is_subtype(&f(vec![]), &g));
+        assert!(!is_subtype(&g, &f(vec![])));
+        // `None` drops out and order doesn't matter.
+        assert_eq!(f(vec![Type::None]), f(vec![]));
+        assert_eq!(
+            f(vec![e2.clone(), e1.clone()]),
+            f(vec![e1.clone(), e2.clone()])
+        );
+        // Display.
+        assert_eq!(f(vec![]).to_string(), "fn(int) -> str");
+        assert_eq!(
+            f(vec![e2.clone(), e1.clone()]).to_string(),
+            "fn(int) -> str raises E1 | E2"
+        );
+        assert_eq!(opt(f(vec![])).to_string(), "(fn(int) -> str) | None");
+        let outer = Type::func(vec![], f(vec![]), vec![e1.clone()]);
+        assert_eq!(outer.to_string(), "fn() -> (fn(int) -> str) raises E1");
+        assert!(!f(vec![]).is_eq(&|_| true, &|_| true));
+        // A function that returns `T | None` collapses at `T = int | None`.
+        let tp = Type::Param(TypeParamId(0), "T".into());
+        let h = Type::func(vec![tp.clone()], opt(tp.clone()), vec![]);
+        assert!(h.collapses(&[(TypeParamId(0), opt(Type::Int))]));
+        assert!(!h.collapses(&[(TypeParamId(0), Type::Int)]));
     }
 
     #[test]

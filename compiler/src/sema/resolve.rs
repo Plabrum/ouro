@@ -410,6 +410,7 @@ pub fn resolve(program: &Program) -> (Resolution, Vec<Diagnostic>) {
         expired: Vec::new(),
         func: FuncId(0),
         damaged: 0,
+        lambda_params: false,
     };
     r.collect();
     for i in 0..r.res.func_locs.len() {
@@ -443,6 +444,8 @@ struct Resolver<'a> {
     /// bind, are unknown, so unknown names there are not reported (the
     /// syntax error already is).
     damaged: u32,
+    /// Binding a lambda's parameters.
+    lambda_params: bool,
 }
 
 const REBIND_NOTE: &str = "names can't be rebound or shadowed in Ouro; choose a new name";
@@ -793,7 +796,10 @@ impl<'a> Resolver<'a> {
         let d = match existing {
             Res::Local(id) => {
                 let earlier = self.res.local(id);
-                if kind == LocalKind::Param && earlier.kind == LocalKind::Param {
+                if kind == LocalKind::Param
+                    && earlier.kind == LocalKind::Param
+                    && !self.lambda_params
+                {
                     Diagnostic::error(ident.span, format!("duplicate parameter `{name}`"))
                         .with_label(earlier.span, "first declared here")
                 } else {
@@ -1090,6 +1096,20 @@ impl<'a> Resolver<'a> {
                 }
             }
             ExprKind::Comprehension { elem, clauses } => self.comprehension(elem, clauses),
+            ExprKind::Lambda(l) => {
+                self.scopes.push(Vec::new());
+                // A lambda's parameter that repeats an enclosing one is a
+                // rebinding, not a duplicate parameter.
+                self.lambda_params = true;
+                for p in &l.params {
+                    if p.name.name != "_" {
+                        self.bind(&p.name, LocalKind::Param);
+                    }
+                }
+                self.lambda_params = false;
+                self.expr(&l.body);
+                self.end_scope();
+            }
             ExprKind::Int(_)
             | ExprKind::Float(_)
             | ExprKind::Str(_)
@@ -1275,6 +1295,8 @@ impl<'a> Resolver<'a> {
             ));
         } else if let (Some(note), true) = (removed, variants.is_empty()) {
             d = Diagnostic::error(span, format!("`{name}` doesn't exist in Ouro")).with_note(note);
+        } else if let Some(note) = python_habit(name) {
+            d = d.with_note(note);
         } else if let Some(&(_, bound, kind)) = self.expired.iter().rev().find(|(n, ..)| n == name)
         {
             d = if kind == LocalKind::Comp {
@@ -1618,4 +1640,16 @@ def f(xs: list[int]) -> list[int]:
         assert_eq!(did_you_mean("xyz", ["food"]), None);
         assert_eq!(did_you_mean("ab", ["ac", "ad"]), None);
     }
+}
+
+/// A note for a Python builtin that Ouro provides as a list method.
+fn python_habit(name: &str) -> Option<String> {
+    Some(match name {
+        "sorted" => "`sorted` is a list method in Ouro: `xs.sorted(key=fn(x) => ...)`".to_string(),
+        "map" | "filter" | "any" | "all" => {
+            format!("`{name}` is a list method in Ouro: `xs.{name}(...)`")
+        }
+        "reduce" => "use the list method `fold`: `xs.fold(init, fn(acc, x) => ...)`".to_string(),
+        _ => return None,
+    })
 }

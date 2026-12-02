@@ -1,18 +1,19 @@
-error: functions can't be used as values yet
-   --> tests/fixtures/fail/user_function_value_and_key.ouro:10:9
+error: a `fn(int) -> int` value can't be printed
+   --> tests/fixtures/fail/user_function_value_and_key.ouro:11:11
     |
- 10 |     f = helper
-    |         ^^^^^^
+ 11 |     print(f)
+    |           ^
     |
-    = note: `helper` is a function; call it with `helper(...)`
+    = note: `print` takes `int`, `float`, `bool`, `str`, and optionals of those
 
-error: functions can't be used as values yet
+error: expected `int`, found `fn(int) -> int`
    --> tests/fixtures/fail/user_function_value_and_key.ouro:12:17
     |
  12 |     print(apply(helper))
-    |                 ^^^^^^
+    |                 ^^^^^^ argument `n` of `apply` must be `int`
     |
-    = note: `helper` is a function; call it with `helper(...)`
+  5 | def apply(n: int) -> int:
+    |           - parameter declared here
 
 error: `max(...)` doesn't take keyword arguments
    --> tests/fixtures/fail/user_function_value_and_key.ouro:13:28
@@ -20,15 +21,15 @@ error: `max(...)` doesn't take keyword arguments
  13 |     print(max(["a", "bb"], key=len))
     |                            ^^^
     |
-    = note: to pick by a field, compute the field in a comprehension, e.g. `max([p.age for p in people])`, or write a short recursive function
+    = note: to pick by a field, sort by it with `xs.sorted(key=fn(p) => p.age)`, or compute the field in a comprehension, e.g. `max([p.age for p in people])`
 
-error: functions can't be used as values yet
+error: `len` is a built-in function, which can't be used as a value
    --> tests/fixtures/fail/user_function_value_and_key.ouro:13:32
     |
  13 |     print(max(["a", "bb"], key=len))
     |                                ^^^
     |
-    = note: `len` is a built-in function; call it with `len(...)`
+    = note: wrap it in a lambda: `fn(x) => len(x)`
 
 error: `min(...)` doesn't take keyword arguments
    --> tests/fixtures/fail/user_function_value_and_key.ouro:14:26
@@ -36,13 +37,13 @@ error: `min(...)` doesn't take keyword arguments
  14 |     print(min("a", "bb", key=len))
     |                          ^^^
     |
-    = note: to pick by a field, compute the field in a comprehension, e.g. `min([p.age for p in people])`, or write a short recursive function
+    = note: to pick by a field, sort by it with `xs.sorted(key=fn(p) => p.age)`, or compute the field in a comprehension, e.g. `min([p.age for p in people])`
 
-error: functions can't be used as values yet
+error: `len` is a built-in function, which can't be used as a value
    --> tests/fixtures/fail/user_function_value_and_key.ouro:14:30
     |
  14 |     print(min("a", "bb", key=len))
     |                              ^^^
     |
-    = note: `len` is a built-in function; call it with `len(...)`
+    = note: wrap it in a lambda: `fn(x) => len(x)`
 
