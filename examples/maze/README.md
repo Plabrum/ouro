@@ -48,8 +48,6 @@ drawn path, and the same error messages. It matches `ouro run` byte for byte.
 
 ## What was awkward
 
-See `control/requests/042-index-with-default-and-enumerate.md`.
-
 - Every grid lookup is a `T | None` step, so there is a family of small
   bounds helpers (`at`, `line`, `cell`, `dist_at`). A nested lookup is two
   steps.

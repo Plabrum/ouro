@@ -123,8 +123,8 @@ open to revisiting later".
   must match the contract when written.
 - An empty list literal needs a type from its context. Without one, the
   compiler asks for an annotation.
-- General function values and lambdas wait until a concrete example needs them.
-  Contract implementations are values, which is enough for catalogs.
+- Function values and lambdas: see [Functions as values](#functions-as-values)
+  (decided 2026-12-01, replacing "wait until an example needs them").
 
 **Proposed**
 
@@ -247,6 +247,47 @@ open to revisiting later".
     `Invoice.total(inv)` are the same call.
   - A hook called on a module or a contract value receives no receiver:
     `InvoiceRecognition.entries(invoice)` and `rule.entries(invoice)`.
+
+## Functions as values
+
+**Decided** (2026-12-01, OURO-7; replaces JC-016 option 1)
+
+Examples kept needing this: sorting records by a field (`grades`, `report`,
+`todo`, both cold-start tests), and folds written as `[x, *rest]` recursion.
+
+- **Functions are values.** Any `def` (top-level, method, or lambda) can be
+  bound, passed and returned. A function's type is `fn(A, B) -> R`.
+- **Lambdas** are written `fn(x) => expr`:
+  - Parentheses are always required, even for one parameter.
+  - The body is a single expression. Anything longer is a `def`, which is
+    itself a value.
+  - Parameter types are inferred from where the lambda is used, and can be
+    written when they can't be: `fn(s: Student) => s.total`.
+  - `->` comes before a type and `=>` before a body. `fn(s) -> s.total` is an
+    error that suggests `=>`.
+- **Closures.** A lambda can use any name in scope. Every binding is immutable,
+  so capturing copies or shares the value, and there are no mutable-capture
+  rules to learn.
+- **List methods, chained TypeScript-style**:
+  `students.filter(fn(s) => s.total > 50.0).map(fn(s) => s.name)`.
+- No automatic currying or partial application. A lambda covers it:
+  `fn(x) => add(1, x)`.
+
+**Proposed**
+
+- The list methods: `map`, `filter`, `fold(init, fn(acc, x) => ...)`,
+  `sorted(key=...)`, `any`, `all`, and `find` (returns `T | None`). `sorted`
+  keys must be `Ord`, and tuples of `Ord` types are `Ord`.
+- A lambda may declare its return type: `fn(s: Student) -> float => s.total`.
+- **`raises`.** A function type carries its errors: `fn(A) -> R raises E`. A
+  lambda's `raises` set is inferred from its body. That is the one place
+  `raises` is inferred, because a lambda has no signature line to write it
+  on. The list methods are generic over the callback's errors, so
+  `xs.map(parse)` raises what `parse` raises (built on the error type
+  parameters from OURO-4).
+- Function values are not `Eq`. Comparing two functions is a compile error.
+- Later, only if people ask to chain their own functions: UFCS (`x.f(y)` means
+  `f(x, y)`) or a `|>` pipe.
 
 ## Records
 
@@ -397,8 +438,9 @@ rule: push the complexity into the compiler, not the user. `Result`, `Ok`,
   `main`. Duplicates are an error. The set is **exact**: every listed type must
   be able to escape the body, or the compiler says so. Exempt: contract hooks
   (required and default) and posting hooks that omit their signature (they
-  inherit the contract's set). Nothing is inferred anywhere: there are no
-  function values yet, and when they arrive their types will carry `raises`.
+  inherit the contract's set). Nothing else is inferred. Function types carry
+  `raises`, and a lambda's set is inferred from its body (Proposed, see
+  [Functions as values](#functions-as-values)).
 - **Contracts.** An implementation hook may raise a subset of its contract
   hook's `raises`. A call through a contract value uses the contract's set; a
   direct `X.hook(...)` call uses the implementation's own.
